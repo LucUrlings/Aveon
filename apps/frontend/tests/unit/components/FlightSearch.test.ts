@@ -398,6 +398,9 @@ describe('FlightSearch', () => {
   })
 
   it('hydrates the search form from URL params and keeps them in the address bar', async () => {
+    mockFetchAirportSuggestions.mockImplementation((query: string) => Promise.resolve(query === 'AMS'
+      ? [{ code: 'AMS', name: 'Amsterdam Airport Schiphol', displayLabel: 'Amsterdam Airport Schiphol (AMS)' }]
+      : [{ code: 'DUB', name: 'Dublin Airport', displayLabel: 'Dublin Airport (DUB)' }]))
     const { wrapper, router } = await mountWithRouter(
       '/?origins=AMS&destinations=DUB&dates=2026-06-01,2026-06-03&adults=2&cabinClass=business',
       {
@@ -416,6 +419,8 @@ describe('FlightSearch', () => {
               <div>
                 <span class="origins">{{ originAirports.map((airport) => airport.code).join(',') }}</span>
                 <span class="destinations">{{ destinationAirports.map((airport) => airport.code).join(',') }}</span>
+                <span class="origin-labels">{{ originAirports.map((airport) => airport.displayLabel).join(',') }}</span>
+                <span class="destination-labels">{{ destinationAirports.map((airport) => airport.displayLabel).join(',') }}</span>
                 <span class="dates">{{ selectedDepartureDates.join(',') }}</span>
                 <span class="adults">{{ adults }}</span>
                 <span class="cabin">{{ cabinClass }}</span>
@@ -431,6 +436,8 @@ describe('FlightSearch', () => {
 
     expect(wrapper.get('.origins').text()).toBe('AMS')
     expect(wrapper.get('.destinations').text()).toBe('DUB')
+    expect(wrapper.get('.origin-labels').text()).toBe('Amsterdam Airport Schiphol (AMS)')
+    expect(wrapper.get('.destination-labels').text()).toBe('Dublin Airport (DUB)')
     expect(wrapper.get('.dates').text()).toBe('2026-06-01,2026-06-03')
     expect(wrapper.get('.adults').text()).toBe('2')
     expect(wrapper.get('.cabin').text()).toBe('business')

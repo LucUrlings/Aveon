@@ -1,5 +1,6 @@
-import { ref, watch, type Ref } from 'vue'
+import { onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
+import { fetchAirportSuggestions } from './api'
 import type { AirportOption, SearchResponse } from './types'
 import {
   buildSearchRequestKey,
@@ -98,6 +99,40 @@ export const useSearchRouteState = (options: SearchRouteStateOptions) => {
   const prefillOnly = ref(false)
   let isReady = false
   let isSyncingRoute = false
+  let disposed = false
+  const airportLookupController = new AbortController()
+  const airportOptionCache = new Map<string, AirportOption>()
+  const pendingAirportLookups = new Map<string, Promise<AirportOption | null>>()
+
+  const lookupAirport = (code: string) => {
+    const cached = airportOptionCache.get(code)
+    if (cached) return Promise.resolve(cached)
+    const pending = pendingAirportLookups.get(code)
+    if (pending) return pending
+
+    const lookup = fetchAirportSuggestions(code, airportLookupController.signal)
+      .then(matches => matches.find(airport => airport.code === code) ?? null)
+      .catch(() => null)
+      .then(airport => {
+        pendingAirportLookups.delete(code)
+        if (airport) airportOptionCache.set(code, airport)
+        return airport
+      })
+    pendingAirportLookups.set(code, lookup)
+    return lookup
+  }
+
+  const applyAirportCodes = (codes: string[], airports: Ref<AirportOption[]>) => {
+    const existing = new Map(airports.value.map(airport => [airport.code, airport]))
+    airports.value = codes.map(code => airportOptionCache.get(code) ?? existing.get(code) ?? buildAirportOption(code))
+    const unresolvedCodes = codes.filter(code => !airportOptionCache.has(code))
+    if (unresolvedCodes.length === 0) return
+
+    void Promise.all(unresolvedCodes.map(lookupAirport)).then(() => {
+      if (disposed) return
+      airports.value = airports.value.map(airport => airportOptionCache.get(airport.code) ?? airport)
+    })
+  }
 
   const applyUrlState = () => {
     const query = route.query
@@ -106,8 +141,8 @@ export const useSearchRouteState = (options: SearchRouteStateOptions) => {
     const destinations = parseCodeListParam(getQueryString(query.destinations))
     const departureDates = parseDateListParam(getQueryString(query.dates))
 
-    if (origins.length > 0) options.originAirports.value = origins.map(buildAirportOption)
-    if (destinations.length > 0) options.destinationAirports.value = destinations.map(buildAirportOption)
+    if (origins.length > 0) applyAirportCodes(origins, options.originAirports)
+    if (destinations.length > 0) applyAirportCodes(destinations, options.destinationAirports)
     if (departureDates.length > 0) {
       options.selectedDepartureDates.value = departureDates
       options.departureDateFrom.value = departureDates[0]
@@ -221,6 +256,11 @@ export const useSearchRouteState = (options: SearchRouteStateOptions) => {
     prefillOnly.value = false
     void updateRouteState()
   }
+
+  onBeforeUnmount(() => {
+    disposed = true
+    airportLookupController.abort()
+  })
 
   return { hasHydratedFiltersFromUrl, initialize, consumePrefill }
 }

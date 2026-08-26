@@ -21,7 +21,7 @@ public sealed class AirportServiceTests
     }
 
     [Fact]
-    public async Task SearchAsync_DeduplicatesAndSortsAirports()
+    public async Task SearchAsync_DeduplicatesAirportsAndPreservesProviderRanking()
     {
         var provider = new RecordingAirportLookupProvider
         {
@@ -29,8 +29,8 @@ public sealed class AirportServiceTests
             {
                 Data =
                 [
-                    new() { Fs = "ams", Name = "Amsterdam Schiphol" },
                     new() { Fs = "DUB", Name = "Dublin" },
+                    new() { Fs = "ams", Name = "Amsterdam Schiphol" },
                     new() { Fs = "AMS", Name = "Duplicate Amsterdam" },
                     new() { Fs = "", Name = "Missing code" }
                 ]
@@ -40,9 +40,9 @@ public sealed class AirportServiceTests
 
         var response = await service.SearchAsync(" am ", CancellationToken.None);
 
-        Assert.Equal(["AMS", "DUB"], response.Airports.Select(airport => airport.Code).ToArray());
-        Assert.Equal("Amsterdam Schiphol (AMS)", response.Airports[0].DisplayLabel);
-        Assert.Equal("Dublin (DUB)", response.Airports[1].DisplayLabel);
+        Assert.Equal(["DUB", "AMS"], response.Airports.Select(airport => airport.Code).ToArray());
+        Assert.Equal("Dublin (DUB)", response.Airports[0].DisplayLabel);
+        Assert.Equal("Amsterdam Schiphol (AMS)", response.Airports[1].DisplayLabel);
         Assert.Equal("am", provider.LastQuery);
     }
 

@@ -43,7 +43,6 @@ public sealed class AirportService(
 
         return new AirportLookupResponse(airports
             .DistinctBy(item => item.Code, StringComparer.OrdinalIgnoreCase)
-            .OrderBy(item => item.Code, StringComparer.OrdinalIgnoreCase)
             .ToList());
     }
 

@@ -277,17 +277,129 @@
 
 @media (max-width: 640px) {
   .date-range-popover {
-    left: 50%;
-    transform: translateX(-50%);
-    padding: 8px;
+    position: fixed;
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: min(90dvh, 720px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 0;
+    border-radius: 20px 20px 0 0;
+    padding: 20px 14px calc(14px + env(safe-area-inset-bottom));
+    box-shadow: 0 -18px 48px rgba(15, 23, 42, 0.2);
   }
 
   .date-range-popover-header {
+    position: relative;
+    display: grid;
     align-items: start;
-    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  .date-range-popover-copy {
+    min-height: 44px;
+    padding-right: 72px;
+  }
+
+  .date-range-popover-header p {
+    color: var(--ink-strong);
+    font-size: 1rem;
+  }
+
+  .date-range-popover-copy span {
+    font-size: 0.8rem;
+    line-height: 1.35;
   }
 
   .date-range-popover-controls {
-    justify-content: start;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .calendar-close {
+    position: absolute;
+    top: 0;
+    right: 0;
+    min-width: 64px;
+    min-height: 44px;
+  }
+
+  .selection-mode-toggle,
+  .calendar-jumpers,
+  .calendar-nav-group {
+    width: 100%;
+  }
+
+  .selection-mode-toggle {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-radius: 12px;
+  }
+
+  .selection-mode-button {
+    min-height: 40px;
+    border-radius: 9px;
+    padding: 8px 10px;
+    font-size: 0.82rem;
+  }
+
+  .calendar-jumpers,
+  .calendar-nav-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .calendar-jump-select,
+  .calendar-nav {
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 10px;
+    font-size: 0.86rem;
+  }
+
+  .calendar-nav {
+    border-radius: 10px;
+  }
+
+  .calendar-month-header {
+    margin-bottom: 10px;
+    font-size: 0.95rem;
+  }
+
+  .calendar-weekdays,
+  .calendar-days {
+    gap: 2px;
+  }
+
+  .calendar-weekdays {
+    margin-bottom: 6px;
+  }
+
+  .calendar-day {
+    min-height: 40px;
+    border-radius: 10px;
+    font-size: 0.9rem;
+  }
+
+  .date-range-popover-enter-active,
+  .date-range-popover-leave-active {
+    transform-origin: bottom center;
+  }
+
+  .date-range-popover-enter-from,
+  .date-range-popover-leave-to {
+    transform: translateY(18px);
+  }
+
+  .date-range-popover-enter-to,
+  .date-range-popover-leave-from {
+    transform: translateY(0);
   }
 }
