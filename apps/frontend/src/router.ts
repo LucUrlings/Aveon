@@ -1,6 +1,4 @@
 import { createRouter, createWebHistory, type LocationQuery } from 'vue-router'
-import FlightSearch from './components/FlightSearch.vue'
-import HomePage from './pages/HomePage.vue'
 import { applyPageMetadata, type PageMetadata } from './seo'
 
 declare module 'vue-router' {
@@ -20,7 +18,7 @@ export const router = createRouter({
     {
       path: '/',
       name: 'home',
-      component: HomePage,
+      component: () => import('./pages/HomePage.vue'),
       meta: {
         seo: {
           title: 'Aveon · Flexible and multi-destination flight discovery',
@@ -31,7 +29,7 @@ export const router = createRouter({
     {
       path: '/search',
       name: 'search',
-      component: FlightSearch,
+      component: () => import('./components/FlightSearch.vue'),
       meta: {
         seo: {
           title: 'Search flexible flights · Aveon',
