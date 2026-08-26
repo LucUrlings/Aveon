@@ -107,7 +107,10 @@ export const router = createRouter({
       redirect: '/',
     },
   ],
-  scrollBehavior: () => ({ top: 0 }),
+  scrollBehavior: (to, from, savedPosition) => {
+    if (savedPosition) return savedPosition
+    return to.path === from.path ? false : { top: 0 }
+  },
 })
 
 router.beforeEach((to) => {
