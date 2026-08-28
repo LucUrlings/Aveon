@@ -337,7 +337,7 @@ onMounted(async () => {
       <button type="button" class="secondary-action" :disabled="destinations.length >= maxOptimizedDestinations" @click="addDestination">{{ preserveDestinationOrder ? 'Add next destination' : 'Add another unordered destination' }}</button>
       <div class="trip-options">
         <label>Airport continuity<select v-model="defaultContinuity"><option value="sameAirport">Use the same airport</option><option value="allowSwitch">Allow airport changes</option></select></label>
-        <label>Travellers<input v-model.number="adults" type="number" min="1" max="9" /></label>
+        <label>Travellers (max 8)<input v-model.number="adults" type="number" min="1" max="8" /></label>
         <label>Cabin<select v-model="cabinClass"><option value="economy">Economy</option><option value="premium_economy">Premium economy</option><option value="business">Business</option><option value="first">First</option></select></label>
         <label>Ranking<select v-model="ranking"><option value="recommended">Recommended</option><option value="cheapest">Cheapest</option><option value="fastest">Fastest</option></select></label>
       </div>

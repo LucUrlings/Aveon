@@ -618,9 +618,9 @@ public sealed class SearchService(
             }
         }
 
-        if (request.Adults <= 0)
+        if (request.Adults is < PassengerLimits.MinimumAdults or > PassengerLimits.MaximumAdults)
         {
-            throw new ArgumentException("At least one adult passenger is required.");
+            throw new ArgumentException($"Adult passengers must be between {PassengerLimits.MinimumAdults} and {PassengerLimits.MaximumAdults}.");
         }
     }
 

@@ -170,8 +170,8 @@ const emit = defineEmits<{
             </div>
 
             <label class="field field-compact">
-              <span>Adults</span>
-              <input v-model.number="adults" type="number" min="1" max="9" />
+              <span>Adults (max 8)</span>
+              <input v-model.number="adults" type="number" min="1" max="8" />
             </label>
 
             <label class="field">

@@ -1,4 +1,5 @@
 using backend.Features.ItinerarySearch.Models;
+using backend.Infrastructure.Models;
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -107,7 +108,8 @@ public sealed class ItinerarySearchService(
     }
     private static void Validate(ItinerarySearchRequest request, MultiDestinationSearchOptions limits)
     {
-        if (request.Adults is < 1 or > 9) throw Invalid("adults", "Must be between 1 and 9.");
+        if (request.Adults is < PassengerLimits.MinimumAdults or > PassengerLimits.MaximumAdults)
+            throw Invalid("adults", $"Must be between {PassengerLimits.MinimumAdults} and {PassengerLimits.MaximumAdults}.");
         if (request.CabinClass is not ("economy" or "premium_economy" or "business" or "first")) throw Invalid("cabinClass", "Unsupported cabin class.");
         if (request.Ranking is not ("recommended" or "cheapest" or "fastest")) throw Invalid("ranking", "Must be recommended, cheapest, or fastest.");
         if (request is OrderedTripRequest ordered)
