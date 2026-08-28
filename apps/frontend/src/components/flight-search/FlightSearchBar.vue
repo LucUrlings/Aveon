@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import AirportGroupPicker from './AirportGroupPicker.vue'
 import DateRangePicker from './DateRangePicker.vue'
+import { adultOptions } from '../../features/flight-search/passengers'
 import type { AirportOption } from '../../features/flight-search/types'
 
 const props = defineProps<{
@@ -171,7 +172,9 @@ const emit = defineEmits<{
 
             <label class="field field-compact">
               <span>Adults (max 8)</span>
-              <input v-model.number="adults" type="number" min="1" max="8" />
+              <select v-model.number="adults">
+                <option v-for="count in adultOptions" :key="count" :value="count">{{ count }}</option>
+              </select>
             </label>
 
             <label class="field">

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { adultOptions } from '../flight-search/passengers'
 import { getItinerarySearch, getItinerarySearchCapabilities, startItinerarySearch } from './api'
 import ItineraryFiltersPanel from './ItineraryFiltersPanel.vue'
 import ItineraryResultCard from './ItineraryResultCard.vue'
@@ -268,7 +269,7 @@ onMounted(async () => {
       <div class="search-options">
         <p>These settings apply to the complete route.</p>
         <div class="trip-options">
-          <label>Travellers (max 8)<input v-model.number="adults" type="number" min="1" max="8" /></label>
+          <label>Travellers (max 8)<select v-model.number="adults"><option v-for="count in adultOptions" :key="count" :value="count">{{ count }}</option></select></label>
           <label>Cabin<select v-model="cabinClass"><option value="economy">Economy</option><option value="premium_economy">Premium economy</option><option value="business">Business</option><option value="first">First</option></select></label>
           <label>Ranking<select v-model="ranking"><option value="recommended">Recommended</option><option value="cheapest">Cheapest</option><option value="fastest">Fastest</option></select></label>
         </div>

@@ -1,6 +1,7 @@
 import { onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import { fetchAirportSuggestions } from './api'
+import { normalizeAdultCount } from './passengers'
 import type { AirportOption, SearchResponse } from './types'
 import {
   buildSearchRequestKey,
@@ -87,7 +88,7 @@ const getSearchRequestKeyFromQuery = (query: LocationQuery) => {
     dates,
     getQueryString(query.tripType) === 'return' ? 'return' : 'oneWay',
     parseDateListParam(getQueryString(query.returnDates)),
-    parseNumberParam(getQueryString(query.adults), 1),
+    normalizeAdultCount(parseNumberParam(getQueryString(query.adults), 1)),
     getQueryString(query.cabinClass)?.trim() || 'economy',
   )
 }
@@ -154,7 +155,10 @@ export const useSearchRouteState = (options: SearchRouteStateOptions) => {
     options.selectedReturnDates.value = returnDates
     options.returnDateFrom.value = returnDates[0] ?? null
     options.returnDateTo.value = returnDates.at(-1) ?? null
-    options.adults.value = parseNumberParam(getQueryString(query.adults), options.adults.value)
+    options.adults.value = normalizeAdultCount(
+      parseNumberParam(getQueryString(query.adults), options.adults.value),
+      options.adults.value,
+    )
     options.cabinClass.value = getQueryString(query.cabinClass)?.trim() || options.cabinClass.value
     options.includeDirectFlights.value = parseBooleanParam(getQueryString(query.direct), options.includeDirectFlights.value)
     options.includeOneStopFlights.value = parseBooleanParam(getQueryString(query.oneStop), options.includeOneStopFlights.value)
