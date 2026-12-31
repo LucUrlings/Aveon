@@ -26,7 +26,7 @@ vi.mock('../../../src/features/auth/useAuth', () => ({
 
 const routerLinkStub = {
   props: ['to'],
-  template: '<a :href="to"><slot /></a>',
+  template: '<a :href="to" @click.prevent><slot /></a>',
 }
 
 describe('product shell', () => {
@@ -63,6 +63,91 @@ describe('product shell', () => {
     expect(wrapper.get('a[href="https://github.com/LucUrlings/Aveon"]').attributes('target')).toBe('_blank')
     expect(wrapper.get('.account-menu').text()).toContain('Sign in')
     expect(authMocks.refresh).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('closes the compact navigation on selection and returns focus on Escape', async () => {
+    const wrapper = mount(AppNavbar, {
+      attachTo: document.body,
+      global: { stubs: { RouterLink: routerLinkStub } },
+    })
+    const toggle = wrapper.get('.navbar-toggle')
+    const link = wrapper.get<HTMLAnchorElement>('.navbar-links a[href="/search"]')
+
+    expect(toggle.attributes('aria-controls')).toBe(wrapper.get('.navbar-links').attributes('id'))
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    link.element.focus()
+    await link.trigger('keydown', { key: 'Escape' })
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(toggle.element)
+
+    await toggle.trigger('click')
+    await link.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('keeps navigation and sign-in separate and dismisses them when leaving the header', async () => {
+    const wrapper = mount(AppNavbar, {
+      attachTo: document.body,
+      global: { stubs: { RouterLink: routerLinkStub } },
+    })
+    const toggle = wrapper.get('.navbar-toggle')
+    const account = wrapper.get<HTMLDetailsElement>('.account-menu')
+    const summary = wrapper.get('summary')
+
+    await toggle.trigger('click')
+    await summary.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(account.element.open).toBe(true)
+    await wrapper.get('input[type="email"]').trigger('keydown', { key: 'Escape' })
+    expect(account.element.open).toBe(false)
+    expect(document.activeElement).toBe(summary.element)
+
+    await toggle.trigger('click')
+    const backdrop = wrapper.get('.navbar')
+    await backdrop.trigger('pointerdown')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    await backdrop.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('dismisses the open panel when navigating through browser history', async () => {
+    const wrapper = mount(AppNavbar, {
+      attachTo: document.body,
+      global: { stubs: { RouterLink: routerLinkStub } },
+    })
+    const toggle = wrapper.get('.navbar-toggle')
+    const account = wrapper.get<HTMLDetailsElement>('.account-menu')
+
+    await toggle.trigger('click')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    await flushPromises()
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+
+    await wrapper.get('summary').trigger('click')
+    expect(account.element.open).toBe(true)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(account.element.open).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('supports Escape when opening navigation without moving focus', async () => {
+    const wrapper = mount(AppNavbar, {
+      attachTo: document.body,
+      global: { stubs: { RouterLink: routerLinkStub } },
+    })
+    const toggle = wrapper.get('.navbar-toggle')
+
+    await toggle.trigger('click')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(toggle.element)
+    wrapper.unmount()
   })
 
   it('explains the product and links to the repository and creator website', () => {

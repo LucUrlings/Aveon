@@ -13,7 +13,7 @@ describe('Explore responsive layout contracts', () => {
     expect(homePageStyles).toContain('width: min(var(--content-max), calc(100% - 48px))')
     expect(explorePageSource).toContain('width: min(var(--content-max), calc(100% - 48px))')
     expect(homePageStyles).toContain('@media (max-width: 1100px)')
-    expect(homePageStyles).toContain('.home-hero { grid-template-columns: 1fr;')
+    expect(homePageStyles).toContain('.home-hero { grid-template-columns: minmax(0, 1fr);')
     expect(homePageStyles).toContain('isolation: isolate; }.mode-card > * { position: relative; z-index: 1; }')
     expect(homePageStyles).toContain('.mode-card::after { position: absolute; z-index: 0;')
     expect(homePageStyles).toContain('right: -165px; bottom: -165px; width: 260px; height: 260px;')

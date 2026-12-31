@@ -47,6 +47,32 @@ describe('DateRangePicker', () => {
     wrapper.unmount()
   })
 
+  it.each(['keyboard', 'mouse'])('keeps focus on the next control when leaving via %s', async (input) => {
+    const wrapper = mountPicker({}, true)
+    const outside = document.createElement('button')
+    document.body.append(outside)
+
+    try {
+      const trigger = wrapper.get('.date-range-trigger')
+      await trigger.trigger('click')
+      await wrapper.vm.$nextTick()
+      expect(document.activeElement).toBe(wrapper.get('.calendar-close').element)
+
+      if (input === 'mouse') {
+        outside.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+        await wrapper.vm.$nextTick()
+        expect(document.activeElement).not.toBe(trigger.element)
+      }
+      outside.focus()
+      await wrapper.vm.$nextTick()
+      expect(trigger.attributes('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(outside)
+    } finally {
+      outside.remove()
+      wrapper.unmount()
+    }
+  })
+
   it('emits the full consecutive date list in range mode', async () => {
     const wrapper = mountPicker({
       startDate: '2026-05-15',

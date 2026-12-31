@@ -118,7 +118,8 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 <style scoped>
 .flat-route-map { position: relative; width: 100%; height: 100%; min-height: 540px; overflow: hidden; border: 1px solid rgba(99,102,241,.16); border-radius: 26px; background: radial-gradient(circle at 54% 38%, rgba(99,102,241,.15), transparent 42%), linear-gradient(145deg, #f8faff, #e9efff); box-shadow: inset 0 1px rgba(255,255,255,.9); }
 .flat-route-map::before { position: absolute; inset: 0; background-image: radial-gradient(rgba(79,70,229,.1) .7px, transparent .7px); background-size: 17px 17px; content: ''; opacity: .42; pointer-events: none; }
-svg { position: relative; z-index: 1; display: block; width: 100%; height: 100%; }
+/* The observed container sets the size. Its SVG viewBox must not resize it in turn. */
+svg { position: absolute; inset: 0; z-index: 1; display: block; width: 100%; height: 100%; }
 .map-country { fill: rgba(177,190,221,.55); stroke: rgba(255,255,255,.9); stroke-width: .8; vector-effect: non-scaling-stroke; }
 .map-route { fill: none; stroke: rgba(79,70,229,.3); stroke-width: 1.25; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .map-route--selected { stroke: #f59e0b; stroke-width: 2.6; }
