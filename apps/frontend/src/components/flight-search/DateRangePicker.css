@@ -281,7 +281,8 @@
     inset: auto 0 0;
     width: 100%;
     max-width: none;
-    max-height: min(90dvh, 720px);
+    max-height: min(720px, 100dvh - var(--header-height) - 12px);
+    background: var(--surface);
     overflow-y: auto;
     overscroll-behavior: contain;
     border-right: 0;
@@ -295,6 +296,7 @@
   .date-range-popover-header {
     position: relative;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-items: start;
     gap: 12px;
     margin-bottom: 14px;
@@ -317,7 +319,7 @@
 
   .date-range-popover-controls {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 10px;
   }
 
@@ -356,6 +358,10 @@
     gap: 8px;
   }
 
+  .calendar-jumpers {
+    grid-template-columns: minmax(0, 1fr) 5.5rem;
+  }
+
   .calendar-jump-select,
   .calendar-nav {
     width: 100%;
@@ -366,6 +372,18 @@
 
   .calendar-nav {
     border-radius: 10px;
+  }
+
+  @media (max-width: 26.25rem) {
+    .date-range-popover-controls {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 14rem) {
+    .calendar-jumpers {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   .calendar-month-header {

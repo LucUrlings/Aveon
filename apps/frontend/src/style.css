@@ -30,6 +30,7 @@
   --radius-md: 16px;
   --radius-lg: 22px;
   --content-max: 1760px;
+  --header-height: max(66px, 1.2rem + 42px);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;

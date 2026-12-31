@@ -362,6 +362,8 @@ h2 {
 
 @media (max-width: 640px) {
   .search-shell {
+    /* Keep the fixed date picker positioned relative to the viewport. */
+    backdrop-filter: none;
     padding: 14px;
     border-radius: var(--radius-md);
   }

@@ -281,12 +281,8 @@ const moveMonth = (offset: number) => {
   displayMonth.value = addMonths(displayMonth.value, offset)
 }
 
-const handleClickOutside = (event: MouseEvent) => {
-  if (!pickerRoot.value || !(event.target instanceof Node)) {
-    return
-  }
-
-  if (!pickerRoot.value.contains(event.target)) {
+const dismissOutside = (event: Event) => {
+  if (isOpen.value && event.target instanceof Node && !pickerRoot.value?.contains(event.target)) {
     closePicker()
   }
 }
@@ -321,21 +317,24 @@ watch(
   { deep: true },
 )
 
-watch(isOpen, async (open, wasOpen) => {
-  await nextTick()
+watch(isOpen, async (open) => {
   if (open) {
+    await nextTick()
     popover.value?.querySelector<HTMLElement>('button:not(:disabled), select:not(:disabled)')?.focus()
-  } else if (wasOpen) {
+  } else if (pickerRoot.value?.contains(document.activeElement)) {
     trigger.value?.focus()
   }
 })
 
 onMounted(() => {
-  document.addEventListener('mousedown', handleClickOutside)
+  // Let the browser move focus before deciding whether to refocus the date trigger.
+  document.addEventListener('click', dismissOutside)
+  document.addEventListener('focusin', dismissOutside)
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('mousedown', handleClickOutside)
+  document.removeEventListener('click', dismissOutside)
+  document.removeEventListener('focusin', dismissOutside)
 })
 </script>
 
