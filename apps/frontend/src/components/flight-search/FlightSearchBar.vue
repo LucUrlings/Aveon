@@ -70,7 +70,7 @@ const emit = defineEmits<{
     </div>
 
     <Transition name="search-pane">
-      <form v-if="!isCollapsed" id="flight-search-form" class="search-form" @submit.prevent="emit('submit')">
+      <form v-show="!isCollapsed" id="flight-search-form" class="search-form" @submit.prevent="emit('submit')">
         <div class="search-layout">
           <div class="airport-grid">
             <AirportGroupPicker
@@ -159,7 +159,7 @@ const emit = defineEmits<{
               />
             </div>
 
-            <div v-if="tripType === 'return' && returnDateFrom && returnDateTo" class="field field-wide">
+            <div v-if="tripType === 'return' && returnDateFrom !== null && returnDateTo !== null" class="field field-wide">
               <span>Return dates</span>
               <DateRangePicker
                 v-model:start-date="returnDateFrom"

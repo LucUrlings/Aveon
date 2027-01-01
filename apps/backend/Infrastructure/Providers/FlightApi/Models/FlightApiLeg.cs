@@ -24,4 +24,14 @@ public record FlightApiLeg
 
     [JsonPropertyName("duration")]
     public int Duration { get; init; }
+
+    internal bool HasUsableSchedule(IReadOnlyDictionary<string, FlightApiSegment> segments) =>
+        SegmentIds.Count > 0 && SegmentIds.All(segments.ContainsKey) &&
+        GetDeparture(segments) != default && GetArrival(segments) != default;
+
+    internal DateTime GetDeparture(IReadOnlyDictionary<string, FlightApiSegment> segments) =>
+        Departure == default ? segments[SegmentIds[0]].Departure : Departure;
+
+    internal DateTime GetArrival(IReadOnlyDictionary<string, FlightApiSegment> segments) =>
+        Arrival == default ? segments[SegmentIds[^1]].Arrival : Arrival;
 }

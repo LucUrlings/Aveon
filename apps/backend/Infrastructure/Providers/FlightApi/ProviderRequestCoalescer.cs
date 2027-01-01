@@ -26,8 +26,7 @@ public sealed class ProviderRequestCoalescer : IProviderRequestCoalescer
 
             if (request.TryAddWaiter()) break;
 
-            if (_requests.TryGetValue(key, out var current) && ReferenceEquals(current, request))
-                _requests.TryRemove(key, out _);
+            _requests.TryRemove(new KeyValuePair<string, RequestEntry>(key, request));
         }
 
         try
@@ -52,8 +51,7 @@ public sealed class ProviderRequestCoalescer : IProviderRequestCoalescer
         finally
         {
             request.MarkCompleted();
-            if (_requests.TryGetValue(key, out var current) && ReferenceEquals(current, request))
-                _requests.TryRemove(key, out _);
+            _requests.TryRemove(new KeyValuePair<string, RequestEntry>(key, request));
         }
     }
 

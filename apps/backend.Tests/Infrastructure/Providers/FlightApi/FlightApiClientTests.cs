@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using backend.Infrastructure.Caching;
 using backend.Infrastructure.Models;
 using backend.Infrastructure.Providers.FlightApi;
@@ -67,6 +68,267 @@ public sealed class FlightApiClientTests
         Assert.Equal("https://api.flightapi.io/iata/test-key?name=%20Dublin%20Airport%20&type=airport", handler.LastRequestUri);
         Assert.Equal("provider:flightapi:airport-lookup:dublin airport", cache.LastSetKey);
         Assert.NotNull(cache.LastAirportLookupResponse);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ProviderCacheOutage_DoesNotDiscardLiveFares(bool failRead, bool failWrite)
+    {
+        var cache = new RecordingProviderResponseCache { FailRead = failRead, FailWrite = failWrite };
+        var handler = new RecordingHttpMessageHandler("""{"itineraries":[{"id":"live"}]}""");
+        var client = CreateClient(handler, cache);
+
+        var oneWay = await client.SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None);
+        var roundTrip = await client.SearchRoundTripAsync(
+            new("DUB", "AMS", new(2026, 5, 15), new(2026, 5, 20), 1, "economy"), CancellationToken.None);
+
+        Assert.Equal("live", Assert.Single(oneWay.Itineraries).Id);
+        Assert.Equal("live", Assert.Single(roundTrip.Itineraries).Id);
+        Assert.Equal(2, handler.CallCount);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("""{"error":"temporarily unavailable"}""")]
+    [InlineData("""{"itineraries":null}""")]
+    [InlineData("""{"itineraries":[null]}""")]
+    [InlineData("""{"itineraries":[{"leg_ids":null}]}""")]
+    [InlineData("""{"itineraries":[{"pricing_options":null}]}""")]
+    [InlineData("""{"itineraries":[{"leg_ids":["L"],"pricing_options":[{"price":{"amount":100}}]}]}""")]
+    [InlineData("""{"itineraries":[{"leg_ids":["L"],"pricing_options":[{"price":{"amount":100}}]}],"legs":[{"id":"L","segment_ids":["S"]}]}""")]
+    [InlineData("""{"itineraries":[{"leg_ids":["L"],"pricing_options":[{"price":{"amount":100}}]}],"legs":[{"id":"L","segment_ids":["S"]}],"segments":[{"id":"S","departure":"2028-05-15T08:00:00"}]}""")]
+    [InlineData("""{"itineraries":[],"segments":null}""")]
+    [InlineData("""{"itineraries":[],"agents":[null]}""")]
+    public async Task MalformedSuccess_IsNotCachedAsAnEmptySearch(string payload)
+    {
+        var cache = new RecordingProviderResponseCache();
+        var client = CreateClient(new RecordingHttpMessageHandler(payload), cache);
+
+        await Assert.ThrowsAnyAsync<JsonException>(() => client.SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None));
+
+        Assert.Null(cache.LastSetKey);
+    }
+
+    [Fact]
+    public Task RoundTrip_DoesNotCacheAOneWayFareAsAnEmptySearch() =>
+        AssertRejectedRoundTripAsync("""
+            {"itineraries":[{"leg_ids":["L"],"pricing_options":[{"price":{"amount":100}}]}],
+             "legs":[{"id":"L","segment_ids":["S"]}],
+             "segments":[{"id":"S","departure":"2028-05-15T08:00:00","arrival":"2028-05-15T10:00:00"}]}
+            """);
+
+    private const string SameDayReturns = """
+        {"itineraries":[{"leg_ids":["O","I1"],"pricing_options":[{"price":{"amount":175}}]},
+                        {"leg_ids":["O","I2"],"pricing_options":[{"price":{"amount":180}}]}],
+         "legs":[{"id":"O","segment_ids":["S1"]},{"id":"I1","segment_ids":["S2"]},{"id":"I2","segment_ids":["S3"]}],
+         "segments":[{"id":"S1","departure":"2028-05-15T08:00:00","arrival":"2028-05-15T10:00:00"},
+                     {"id":"S2","departure":"2028-05-15T09:00:00","arrival":"2028-05-15T11:00:00"},
+                     {"id":"S3","departure":"2028-05-15T16:00:00","arrival":"2028-05-15T18:00:00"}]}
+        """;
+
+    [Theory]
+    [InlineData("09:30:00")]
+    [InlineData("10:00:00")]
+    public Task RoundTrip_RejectsCachedAndLiveFaresThatReturnBeforeOrAtArrival(string returnTime) =>
+        AssertRejectedRoundTripAsync(SameDayReturns.Replace("16:00:00", returnTime));
+
+    [Fact]
+    public Task RoundTrip_RejectsCachedAndLiveSplitFaresWithOnlyAnOutboundCheckout() =>
+        AssertRejectedRoundTripAsync("""
+            {"itineraries":[{"leg_ids":["O","I"],"deepLink":"/out?ticket_price=100","pricing_options":[
+                {"price":{"amount":175},"items":[{"segment_ids":["S1"],"url":"https://www.skyscanner.nl/out?ticket_price=100"},
+                                                  {"segment_ids":["S2"],"url":"/in?ticket_price=75"}]}]}],
+             "legs":[{"id":"O","segment_ids":["S1"]},{"id":"I","segment_ids":["S2"]}],
+             "segments":[{"id":"S1","departure":"2028-05-15T08:00:00","arrival":"2028-05-15T10:00:00"},
+                         {"id":"S2","departure":"2028-05-15T16:00:00","arrival":"2028-05-15T18:00:00"}]}
+            """);
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("[\"S1\"]")]
+    public Task MissingTicket_CannotTurnAPartialTicketIntoACompleteTrip(string segments) =>
+        AssertRejectedRoundTripAsync($$$"""
+            {"itineraries":[{"leg_ids":["O","I"],"pricing_options":[
+                {"items":[null,{"segment_ids":{{{segments}}},"price":{"amount":100},"url":"/out"}]}]}],
+             "legs":[{"id":"O","segment_ids":["S1"]},{"id":"I","segment_ids":["S2"]}],
+             "segments":[{"id":"S1","departure":"2028-05-15T08:00:00","arrival":"2028-05-15T10:00:00"},
+                         {"id":"S2","departure":"2028-05-15T16:00:00","arrival":"2028-05-15T18:00:00"}]}
+            """);
+
+    private static async Task AssertRejectedRoundTripAsync(string payload)
+    {
+        var cache = new RecordingProviderResponseCache
+        {
+            CachedFlightResponse = JsonSerializer.Deserialize<FlightApiOneWayResponse>(payload)
+        };
+        var handler = new RecordingHttpMessageHandler(payload);
+        var client = CreateClient(handler, cache);
+
+        await Assert.ThrowsAsync<JsonException>(() => client.SearchRoundTripAsync(
+            new("DUB", "AMS", new(2028, 5, 15), new(2028, 5, 15), 1, "economy"), CancellationToken.None));
+
+        Assert.Equal(1, handler.CallCount);
+        Assert.Null(cache.LastSetKey);
+    }
+
+    [Fact]
+    public async Task RoundTrip_ReusesCachedResponseWithAValidAlternativeReturn()
+    {
+        var cache = new RecordingProviderResponseCache
+        {
+            CachedFlightResponse = JsonSerializer.Deserialize<FlightApiOneWayResponse>(SameDayReturns)
+        };
+        var handler = new RecordingHttpMessageHandler();
+        var response = await CreateClient(handler, cache).SearchRoundTripAsync(
+            new("DUB", "AMS", new(2028, 5, 15), new(2028, 5, 15), 1, "economy"), CancellationToken.None);
+
+        Assert.Same(cache.CachedFlightResponse, response);
+        Assert.Equal(0, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task CachedResponse_KeepsCompleteTicketAndValidMetadataAlongsideMalformedRows()
+    {
+        const string payload = """
+            {"itineraries":[{"pricing_options":null},
+                            {"id":"valid","leg_ids":["L"],"deepLink":"/broken","pricing_options":[
+                                {"items":[null,{"segment_ids":["S"],"price":{"amount":120},"url":"/valid"}]}]}],
+             "legs":[{"id":"L","segment_ids":["S"]}],
+             "segments":[{"id":"S","departure":"2028-05-15T08:00:00","arrival":"2028-05-15T10:00:00"}],
+             "agents":[null,{"id":"A"}],"places":[{"id":1},null],"carriers":[null,{"id":2}]}
+            """;
+        var cache = new RecordingProviderResponseCache
+        {
+            CachedFlightResponse = JsonSerializer.Deserialize<FlightApiOneWayResponse>(payload)
+        };
+        var handler = new RecordingHttpMessageHandler();
+
+        var response = await CreateClient(handler, cache).SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None);
+
+        Assert.Equal(0, handler.CallCount);
+        var itinerary = Assert.Single(response.Itineraries);
+        Assert.Equal("valid", itinerary.Id);
+        Assert.Null(itinerary.DeepLink);
+        Assert.Equal("/valid", Assert.Single(Assert.Single(itinerary.PricingOptions).Items).Url);
+        Assert.Equal("A", Assert.Single(response.Agents).Id);
+        Assert.Equal(1, Assert.Single(response.Places).Id);
+        Assert.Equal(2, Assert.Single(response.Carriers).Id);
+    }
+
+    [Theory]
+    [InlineData("null", false)]
+    [InlineData("[\"A\",null]", true)]
+    public async Task MissingAgentIds_KeepTheTicketWithItsOwnSeller(string agentIds, bool cached)
+    {
+        var payload = $$$"""
+            {"itineraries":[{"leg_ids":["L"],"pricing_options":[{"agent_ids":{{{agentIds}}},
+                "items":[{"agent_id":"B","segment_ids":["S"],"price":{"amount":120},"url":"/valid"}]}]}],
+             "legs":[{"id":"L","segment_ids":["S"]}],
+             "segments":[{"id":"S","departure":"2028-05-15T08:00:00","arrival":"2028-05-15T10:00:00"}]}
+            """;
+        var cache = new RecordingProviderResponseCache
+        {
+            CachedFlightResponse = cached ? JsonSerializer.Deserialize<FlightApiOneWayResponse>(payload) : null
+        };
+        var handler = new RecordingHttpMessageHandler(payload);
+        var response = await CreateClient(handler, cache).SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None);
+
+        Assert.Equal(cached ? 0 : 1, handler.CallCount);
+        Assert.Same(cached ? cache.CachedFlightResponse : cache.LastFlightResponse, response);
+        var option = Assert.Single(Assert.Single(response.Itineraries).PricingOptions);
+        Assert.Empty(option.AgentIds);
+        Assert.Equal("B", Assert.Single(option.Items).AgentId);
+    }
+
+    [Fact]
+    public async Task LiveResponse_CachesUsableFareDespiteBrokenSellerAndIncompleteScheduleRows()
+    {
+        var cache = new RecordingProviderResponseCache();
+        var handler = new RecordingHttpMessageHandler("""
+            {"itineraries":[{"leg_ids":["missing"],"pricing_options":[{"price":{"amount":100}}]},
+                            {"leg_ids":["L"],"deepLink":"/broken","pricing_options":[{"items":null},
+                                {"price":{"amount":120},"items":[{"url":"/valid"}]}]}],
+             "legs":[{"id":"broken","segment_ids":null},{"id":"L","segment_ids":["S"]}],
+             "segments":[{"id":"S"},{"id":"S","departure":"2028-05-15T08:00:00","arrival":"2028-05-15T10:00:00"}]}
+            """);
+
+        var response = await CreateClient(handler, cache).SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None);
+
+        var itinerary = Assert.Single(response.Itineraries, item => item.LegIds.Contains("L"));
+        Assert.Null(itinerary.DeepLink);
+        var option = Assert.Single(itinerary.PricingOptions);
+        Assert.Equal("/valid", Assert.Single(option.Items).Url);
+        Assert.Equal("L", Assert.Single(response.Legs).Id);
+        Assert.Same(response, cache.LastFlightResponse);
+    }
+
+    [Fact]
+    public async Task MalformedAirportLookup_IsNotCached()
+    {
+        var cache = new RecordingProviderResponseCache();
+        var client = CreateClient(new RecordingHttpMessageHandler("""{"error":"unavailable"}"""), cache);
+
+        await Assert.ThrowsAnyAsync<JsonException>(() => client.SearchAirportsAsync("Dublin", CancellationToken.None));
+
+        Assert.Null(cache.LastSetKey);
+    }
+
+    [Fact]
+    public async Task CorruptCacheEntry_IsReplacedWithValidEmptyResponse()
+    {
+        var cache = new RecordingProviderResponseCache
+        {
+            CachedFlightResponse = new FlightApiOneWayResponse { Itineraries = null! }
+        };
+        var handler = new RecordingHttpMessageHandler("""{"itineraries":[]}""");
+        var client = CreateClient(handler, cache);
+
+        var response = await client.SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None);
+
+        Assert.Empty(response.Itineraries);
+        Assert.Same(response, cache.LastFlightResponse);
+        Assert.Equal(1, handler.CallCount);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("?ticket_price=")]
+    public async Task CachedFareWithoutAPrice_IsReplacedWithAFarePricedInTheBookingLink(string cachedQuery)
+    {
+        const string payload = """
+            {"itineraries":[{"leg_ids":["L"],"pricing_options":[{"items":[{"url":"/book?ticket_price=120"}]}]}],
+             "legs":[{"id":"L","segment_ids":["S"]}],
+             "segments":[{"id":"S","departure":"2028-05-15T08:00:00","arrival":"2028-05-15T10:00:00"}]}
+            """;
+        var cache = new RecordingProviderResponseCache
+        {
+            CachedFlightResponse = JsonSerializer.Deserialize<FlightApiOneWayResponse>(payload.Replace("?ticket_price=120", cachedQuery))
+        };
+        var handler = new RecordingHttpMessageHandler(payload);
+
+        var response = await CreateClient(handler, cache).SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None);
+
+        Assert.Equal(1, handler.CallCount);
+        Assert.Same(response, cache.LastFlightResponse);
+    }
+
+    [Fact]
+    public async Task ConcurrentSearches_ShareTheCacheReadBeforeIssuingALiveRequest()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cache = new RecordingProviderResponseCache { ReadBarrier = release.Task };
+        var handler = new RecordingHttpMessageHandler("""{"itineraries":[]}""");
+        var client = CreateClient(handler, cache);
+        var first = client.SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None);
+        var second = client.SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None);
+        release.SetResult();
+
+        await Task.WhenAll(first, second);
+
+        Assert.Single(cache.RequestedKeys);
+        Assert.Equal(1, handler.CallCount);
     }
 
     [Fact]
@@ -177,7 +439,7 @@ public sealed class FlightApiClientTests
     public async Task FailedAndCanceledRequests_ReleaseTheirPermit()
     {
         var failureGate = new RecordingGate();
-        var failureClient = CreateClient(new StatusHttpMessageHandler(HttpStatusCode.InternalServerError), new RecordingProviderResponseCache(), failureGate);
+        var failureClient = CreateClient(new StatusHttpMessageHandler(HttpStatusCode.InternalServerError), new RecordingProviderResponseCache(), failureGate, maxAttempts: 1);
         await Assert.ThrowsAsync<FlightApiResponseException>(() => failureClient.SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None));
         Assert.Equal((1, 1), (failureGate.Acquisitions, failureGate.Releases));
 
@@ -218,18 +480,79 @@ public sealed class FlightApiClientTests
         Assert.DoesNotContain("provider-secret", renderedLogs, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task ThrottledRequest_HonorsRetryAfterAndRetriesWithinCallerTimeout()
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, """{"message":"\uD800"}""")]
+    [InlineData(HttpStatusCode.RequestTimeout)]
+    [InlineData(null)]
+    public async Task TransientFailure_RetriesWithinCallerTimeout(HttpStatusCode? status, string body = "")
     {
         var gate = new RecordingGate();
-        var handler = new ThrottleThenSuccessHandler();
+        var handler = new FailOnceHandler(status, body: body);
         var client = CreateClient(handler, new RecordingProviderResponseCache(), gate);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         await client.SearchOneWayAsync(CreateSearchRequest(), timeout.Token);
 
         Assert.Equal(2, handler.CallCount);
-        Assert.Equal((2, 2, 1), (gate.Acquisitions, gate.Releases, gate.ThrottledResponses));
+        Assert.Equal((2, 2), (gate.Acquisitions, gate.Releases));
+        Assert.Equal(status == HttpStatusCode.TooManyRequests ? 1 : 0, gate.ThrottledResponses);
+    }
+
+    [Fact]
+    public async Task RetryAfter_PreservesProviderCooldownBeyondTheLocalBackoffCap()
+    {
+        var gate = new RecordingGate();
+        var handler = new FailOnceHandler(HttpStatusCode.TooManyRequests, retryAfterSeconds: 60);
+        var client = CreateClient(handler, new RecordingProviderResponseCache(), gate, maxAttempts: 1);
+        await Assert.ThrowsAsync<FlightApiResponseException>(() =>
+            client.SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None));
+
+        Assert.Equal(TimeSpan.FromSeconds(60), gate.LastCooldown);
+    }
+
+    [Fact]
+    public async Task RetryAfter_PausesOtherKeysEvenOnTheLastAttempt()
+    {
+        using var gate = new FlightApiRequestGate(Options.Create(new FlightApiOptions { MaxConcurrentRequests = 1 }));
+        var handler = new FailOnceHandler(HttpStatusCode.TooManyRequests, retryAfterSeconds: 30);
+        var client = CreateClient(handler, new RecordingProviderResponseCache(), gate, maxAttempts: 1);
+        await Assert.ThrowsAsync<FlightApiResponseException>(() =>
+            client.SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None));
+
+        using var cancellation = new CancellationTokenSource();
+        var queued = client.SearchOneWayAsync(CreateSearchRequest() with { Adults = 2 }, cancellation.Token);
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued);
+        Assert.Equal(1, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task UnreadableBadRequestBody_DoesNotRetryOrLoseStatus()
+    {
+        var gate = new RecordingGate();
+        var client = CreateClient(new StalledContentHandler(HttpStatusCode.BadRequest),
+            new RecordingProviderResponseCache(), gate, timeout: TimeSpan.FromMilliseconds(100));
+
+        var error = await Assert.ThrowsAsync<FlightApiResponseException>(() =>
+            client.SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(HttpStatusCode.BadRequest, error.StatusCode);
+        Assert.Equal((1, 1), (gate.Acquisitions, gate.Releases));
+    }
+
+    [Fact]
+    public async Task BodyRead_RespectsHttpTimeoutAndReleasesPermit()
+    {
+        var gate = new RecordingGate();
+        var client = CreateClient(new StalledContentHandler(), new RecordingProviderResponseCache(), gate,
+            maxAttempts: 1, timeout: TimeSpan.FromMilliseconds(100));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.SearchOneWayAsync(CreateSearchRequest(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal((1, 1), (gate.Acquisitions, gate.Releases));
     }
 
     [Fact]
@@ -360,14 +683,21 @@ public sealed class FlightApiClientTests
         IProviderResponseCache cache,
         IFlightApiRequestGate? gate = null,
         IProviderRequestCoalescer? coalescer = null,
-        ILogger<FlightApiClient>? logger = null) =>
+        ILogger<FlightApiClient>? logger = null,
+        int maxAttempts = 3,
+        TimeSpan? timeout = null) =>
         new(
-            new HttpClient(handler) { BaseAddress = new Uri("https://api.flightapi.io/") },
+            new HttpClient(handler)
+            {
+                BaseAddress = new Uri("https://api.flightapi.io/"),
+                Timeout = timeout ?? TimeSpan.FromSeconds(100)
+            },
             Options.Create(new FlightApiOptions
             {
                 ApiKey = "test-key",
                 Currency = "EUR",
-                MaxConcurrentRequests = 5
+                MaxConcurrentRequests = 5,
+                MaxRetryAttempts = maxAttempts
             }),
             cache,
             gate ?? CreateGate(),
@@ -379,6 +709,10 @@ public sealed class FlightApiClientTests
 
     private sealed class RecordingProviderResponseCache : IProviderResponseCache
     {
+        public bool FailRead { get; init; }
+        public bool FailWrite { get; init; }
+        public Task ReadBarrier { get; init; } = Task.CompletedTask;
+
         public List<string> RequestedKeys { get; } = [];
 
         public string? LastSetKey { get; private set; }
@@ -389,19 +723,22 @@ public sealed class FlightApiClientTests
 
         public FlightApiCodeLookupResponse? LastAirportLookupResponse { get; private set; }
 
-        public Task<T?> GetAsync<T>(string cacheKey, CancellationToken cancellationToken)
+        public async Task<T?> GetAsync<T>(string cacheKey, CancellationToken cancellationToken)
         {
             RequestedKeys.Add(cacheKey);
+            await ReadBarrier.WaitAsync(cancellationToken);
+            if (FailRead) throw new TimeoutException("cache read failed");
 
             object? value = typeof(T) == typeof(FlightApiOneWayResponse)
                 ? CachedFlightResponse
                 : null;
 
-            return Task.FromResult((T?)value);
+            return (T?)value;
         }
 
         public Task SetAsync<T>(string cacheKey, T response, CancellationToken cancellationToken)
         {
+            if (FailWrite) throw new TimeoutException("cache write failed");
             LastSetKey = cacheKey;
 
             if (response is FlightApiOneWayResponse flightResponse)
@@ -454,9 +791,12 @@ public sealed class FlightApiClientTests
             try
             {
                 await Task.Delay(40, cancellationToken);
+                var body = request.RequestUri!.AbsolutePath.StartsWith("/iata/", StringComparison.Ordinal)
+                    ? """{"data":[]}"""
+                    : content;
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent(content, Encoding.UTF8, "application/json")
+                    Content = new StringContent(body, Encoding.UTF8, "application/json")
                 };
             }
             finally
@@ -502,7 +842,12 @@ public sealed class FlightApiClientTests
         }
         public void RecordCacheHit() => Interlocked.Increment(ref _cacheHits);
         public void RecordLiveCall() { }
-        public void RecordThrottledResponse() => Interlocked.Increment(ref _throttledResponses);
+        public TimeSpan LastCooldown { get; private set; }
+        public void RecordThrottledResponse(TimeSpan retryDelay)
+        {
+            LastCooldown = retryDelay;
+            Interlocked.Increment(ref _throttledResponses);
+        }
         public Task WaitForReleaseAsync(TimeSpan timeout) => _released.Task.WaitAsync(timeout);
         private sealed class Release(Action action) : IDisposable { private Action? _action = action; public void Dispose() => Interlocked.Exchange(ref _action, null)?.Invoke(); }
     }
@@ -534,7 +879,22 @@ public sealed class FlightApiClientTests
         }
     }
 
-    private sealed class ThrottleThenSuccessHandler : HttpMessageHandler
+    private sealed class StalledContentHandler(HttpStatusCode status = HttpStatusCode.OK) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status) { Content = new StreamContent(new StalledStream()) });
+
+        private sealed class StalledStream : MemoryStream
+        {
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                return 0;
+            }
+        }
+    }
+
+    private sealed class FailOnceHandler(HttpStatusCode? status, int retryAfterSeconds = 0, string body = "") : HttpMessageHandler
     {
         public int CallCount { get; private set; }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -542,11 +902,12 @@ public sealed class FlightApiClientTests
             CallCount++;
             if (CallCount == 1)
             {
-                var throttled = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
-                throttled.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.Zero);
-                return Task.FromResult(throttled);
+                if (status is null) throw new HttpRequestException("Connection reset");
+                var failed = new HttpResponseMessage(status.Value) { Content = new StringContent(body) };
+                failed.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(retryAfterSeconds));
+                return Task.FromResult(failed);
             }
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}", Encoding.UTF8, "application/json") });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"itineraries":[]}""", Encoding.UTF8, "application/json") });
         }
     }
 

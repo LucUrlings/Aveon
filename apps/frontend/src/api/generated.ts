@@ -63,6 +63,7 @@ export interface paths {
             parameters: {
                 query?: {
                     query?: string;
+                    exact?: boolean;
                 };
                 header?: never;
                 path?: never;
@@ -690,7 +691,9 @@ export interface paths {
                     ReturnDepartureTime?: string;
                     ReturnArrivalTime?: string;
                     OutboundLegId?: string;
+                    OutboundPriceOptionId?: string;
                     ReturnLegId?: string;
+                    Ranking?: string;
                     Page?: number;
                     PageSize?: number;
                     HasStopFilter?: boolean;
@@ -1147,6 +1150,7 @@ export interface components {
             /** Format: int32 */
             totalDurationMinutes?: number;
             priceOptions?: components["schemas"]["SearchResultPriceOption"][] | null;
+            isBundleOnly?: boolean;
         };
         SearchResultBookingLink: {
             label?: string | null;
@@ -1201,6 +1205,18 @@ export interface components {
             response?: components["schemas"]["SearchResponse"] | null;
             errorMessage?: string | null;
             stagedResults?: components["schemas"]["SearchStagedResults"] | null;
+            /** Format: int32 */
+            failedOutboundCombinations?: number;
+            /** Format: int32 */
+            failedReturnCombinations?: number;
+            /** Format: int32 */
+            failedRoundTripCombinations?: number;
+            isTruncated?: boolean;
+            /** Format: date-time */
+            startedAtUtc?: string | null;
+            /** Format: date-time */
+            updatedAtUtc?: string | null;
+            selectedOutbound?: components["schemas"]["SearchResult"] | null;
         };
         SearchStagedResults: {
             outboundResults?: components["schemas"]["SearchResult"][] | null;

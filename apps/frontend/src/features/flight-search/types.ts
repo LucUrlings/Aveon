@@ -50,6 +50,7 @@ export type SearchResultPriceOption = {
 export type SearchResult = {
   id: string
   isRoundTrip: boolean
+  isBundleOnly?: boolean
   legs: SearchResultLeg[]
   totalDurationMinutes: number
   priceOptions: SearchResultPriceOption[]
@@ -123,6 +124,8 @@ export type SearchResultsQuery = {
   returnDepartureTime?: [number, number]
   returnArrivalTime?: [number, number]
   outboundLegId?: string
+  outboundPriceOptionId?: string
+  ranking?: 'best' | 'cheapest' | 'fastest'
   returnLegId?: string
   page?: number
   pageSize?: number
@@ -134,6 +137,11 @@ export type SearchSessionResponse = {
   totalCombinations: NonNullable<GeneratedSearchSessionResponse['totalCombinations']>
   completedCombinations: NonNullable<GeneratedSearchSessionResponse['completedCombinations']>
   failedCombinations: NonNullable<GeneratedSearchSessionResponse['failedCombinations']>
+  failedOutboundCombinations?: number
+  failedReturnCombinations?: number
+  failedRoundTripCombinations?: number
+  isTruncated?: boolean
+  selectedOutbound?: SearchResult | null
   response: SearchResponse
   errorMessage: GeneratedSearchSessionResponse['errorMessage']
 }

@@ -268,8 +268,7 @@
   overflow-wrap: anywhere;
 }
 
-.segment-route,
-.segment-times {
+.segment-route {
   white-space: nowrap;
 }
 
@@ -500,8 +499,7 @@
   }
 
   .leg-times,
-  .segment-route,
-  .segment-times {
+  .segment-route {
     white-space: normal;
   }
 

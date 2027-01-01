@@ -25,14 +25,14 @@ public sealed class RedisSearchSessionStore(
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return JsonSerializer.Deserialize<SearchSessionResponse>(cachedValue.ToString(), SerializerOptions);
+        return JsonSerializer.Deserialize<SearchSessionResponse>((byte[])cachedValue!, SerializerOptions);
     }
 
     public async Task SetAsync(SearchSessionResponse session, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var payload = JsonSerializer.Serialize(session, SerializerOptions);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(session, SerializerOptions);
         await _database.StringSetAsync(BuildKey(session.SearchId), payload, _ttl);
     }
 

@@ -1,4 +1,4 @@
-import type { SearchResult } from '../../features/flight-search/types'
+import type { SearchResult, SearchResultLeg } from '../../features/flight-search/types'
 
 export type FareDifferenceBadgeTone =
   'shortConnection' |
@@ -11,7 +11,10 @@ export type FareDifferenceBadge = {
   tone: FareDifferenceBadgeTone
 }
 
+const isMissingTime = (value: string) => !value || value.startsWith('0001-01-01T')
+
 export const formatDateTime = (value: string) => {
+  if (isMissingTime(value)) return 'Time unavailable'
   const match = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/)
   if (!match) {
     return value
@@ -40,6 +43,7 @@ const formatTime = (value: string) => {
 }
 
 export const formatDuration = (totalMinutes: number) => {
+  if (totalMinutes <= 0) return 'Duration unavailable'
   const hours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
   return `${hours}h ${minutes}m`
@@ -59,26 +63,29 @@ export const getAirlineSummary = (result: SearchResult) => {
   return airlines.join(', ') || 'Unknown airline'
 }
 
-const getLayoverMinutes = (arrivalLocalTime: string, departureLocalTime: string) => {
-  const arrival = new Date(arrivalLocalTime).getTime()
-  const departure = new Date(departureLocalTime).getTime()
+const getLayoverMinutes = (leg: SearchResultLeg, index: number) => {
+  const current = leg.segments[index]
+  const next = leg.segments[index + 1]
+  // A single connection's elapsed time is known even if the airport changes clocks.
+  if (leg.segments.length === 2 && current.durationMinutes > 0 && next.durationMinutes > 0) {
+    const elapsed = leg.durationMinutes - current.durationMinutes - next.durationMinutes
+    if (elapsed > 0) return elapsed
+  }
+
+  // Compare airport-local clock readings without applying the viewer's time zone.
+  if (isMissingTime(current.arrivalLocalTime) || isMissingTime(next.departureLocalTime)) return null
+  const arrival = Date.parse(`${current.arrivalLocalTime}Z`)
+  const departure = Date.parse(`${next.departureLocalTime}Z`)
   const minutes = Math.round((departure - arrival) / 60000)
   return Number.isFinite(minutes) && minutes > 0 ? minutes : null
 }
 
 const getConnectionSummaries = (result: SearchResult) =>
   result.legs.flatMap((leg) =>
-    leg.segments.slice(0, -1).map((segment, index) => {
-      const nextSegment = leg.segments[index + 1]
-      const layoverMinutes = nextSegment
-        ? getLayoverMinutes(segment.arrivalLocalTime, nextSegment.departureLocalTime)
-        : null
-
-      return {
-        airport: segment.destinationAirport,
-        layoverMinutes,
-      }
-    }),
+    leg.segments.slice(0, -1).map((segment, index) => ({
+      airport: segment.destinationAirport,
+      layoverMinutes: getLayoverMinutes(leg, index),
+    })),
   )
 
 const hasOvernightLeg = (result: SearchResult) =>
@@ -125,9 +132,10 @@ export const getFareDifferenceBadges = (result: SearchResult): FareDifferenceBad
     badges.push({ label: 'Overnight', tone: 'overnight' })
   }
 
-  if (result.priceOptions.length > 1) {
+  const sellerCount = new Set(result.priceOptions.map(option => option.provider.toLowerCase())).size
+  if (sellerCount > 1) {
     badges.push({
-      label: `${result.priceOptions.length} sellers`,
+      label: `${sellerCount} sellers`,
       tone: 'sellers',
     })
   }

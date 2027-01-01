@@ -1,25 +1,29 @@
 import { computed, ref } from 'vue'
 import { getSearchSession, searchFlightsRequest } from './api'
-import type { SearchRequest, SearchResponse, SearchResult, SearchResultsQuery, SearchSessionResponse } from './types'
+import type { SearchRequest, SearchResultsQuery, SearchSessionResponse } from './types'
 
-const isAbortError = (error: unknown) =>
-  error instanceof Error && error.name === 'AbortError'
+const REQUEST_TIMEOUT_MS = 15_000
+const POLL_INTERVAL_MS = 1000
+const RETRY_DELAYS_MS = [1000, 2000]
+type ReadMode = 'resume' | 'poll' | 'refresh' | 'append'
 
-const mergeResultsById = (existing: SearchResult[], incoming: SearchResult[]) => {
-  const results = [...existing]
-  const indexes = new Map(results.map((result, index) => [result.id, index]))
-
-  for (const result of incoming) {
-    const existingIndex = indexes.get(result.id)
-    if (existingIndex === undefined) {
-      indexes.set(result.id, results.length)
-      results.push(result)
-    } else {
-      results[existingIndex] = result
-    }
+// A session read can safely be retried. A POST could already have started paid provider work.
+const requestWithTimeout = async <T>(controller: AbortController, request: (signal: AbortSignal) => Promise<T>) => {
+  const { signal } = controller
+  const timer = window.setTimeout(
+    () => controller.abort(new Error('The search request timed out.')),
+    REQUEST_TIMEOUT_MS,
+  )
+  try {
+    return await Promise.race([
+      request(signal),
+      new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      }),
+    ])
+  } finally {
+    window.clearTimeout(timer)
   }
-
-  return results
 }
 
 type SearchSessionOptions = {
@@ -27,207 +31,210 @@ type SearchSessionOptions = {
   buildRequest: () => SearchRequest
   getSearchKey: () => string | null
   validateRequest: () => string | null
-  isReady: () => boolean
   onSearchReset: () => void
   onSearchAccepted: () => void
 }
 
 export const useSearchSession = (options: SearchSessionOptions) => {
   const loading = ref(false)
+  const formError = ref<string | null>(null)
   const error = ref<string | null>(null)
-  const response = ref<SearchResponse | null>(null)
   const searchSession = ref<SearchSessionResponse | null>(null)
-  const loadedResults = ref<SearchResult[]>([])
+  const response = computed(() => searchSession.value?.response ?? null)
+  const loadedResults = computed(() => response.value?.results ?? [])
   const currentPage = ref(1)
-  const isLoadingMore = ref(false)
   const lastExecutedSearchKey = ref<string | null>(null)
-  const isPolling = computed(() => searchSession.value?.status === 'running')
-  const totalPages = computed(() => response.value?.pagination.totalPages ?? 0)
-  const hasMoreResults = computed(() => response.value !== null && currentPage.value < totalPages.value)
+  const pendingRead = ref<ReadMode | null>(null)
+  const failedRead = ref<ReadMode | null>(null)
+  const isExpired = ref(false)
+  const isLoadingMore = computed(() => pendingRead.value === 'append')
+  const isRefreshing = computed(() => pendingRead.value === 'refresh')
+  const refreshFailed = computed(() => {
+    if (failedRead.value === 'refresh') return true
+    if (isRefreshing.value || loadedResults.value.length > 0) return false
+    return failedRead.value === 'poll' || searchSession.value?.status === 'failed'
+  })
+  const canRetry = computed(() => failedRead.value !== null && !isExpired.value)
+  const isPolling = computed(() => searchSession.value?.status === 'running' && !failedRead.value)
+  const hasMoreResults = computed(() =>
+    !failedRead.value && !isPolling.value && !isRefreshing.value &&
+    currentPage.value < (response.value?.pagination.totalPages ?? 0))
 
-  let searchRequestController: AbortController | null = null
-  let searchSessionController: AbortController | null = null
-  let pollingTimer: number | null = null
-  let filterRefreshTimer: number | null = null
-  let activeSearchGeneration = 0
-  let latestSessionRequestId = 0
+  let activeRequest: AbortController | null = null
+  let timer: number | undefined
+  let queryKey = ''
+  let searchId: string | null = null
 
-  const stopPolling = () => {
-    if (pollingTimer !== null) {
-      window.clearTimeout(pollingTimer)
-      pollingTimer = null
+  const setSession = (session: SearchSessionResponse, append = false) => {
+    const page = { ...session.response }
+    if (append) {
+      const byId = new Map(loadedResults.value.map(result => [result.id, result]))
+      for (const result of page.results) byId.set(result.id, result)
+      page.results = [...byId.values()]
     }
+    searchSession.value = { ...session, response: page }
   }
 
-  const loadSearchSession = async (
-    searchId: string,
-    loadOptions: { page?: number; append?: boolean; generation?: number } = {},
-  ) => {
-    const page = loadOptions.page ?? currentPage.value
-    const append = loadOptions.append ?? false
-    const generation = loadOptions.generation ?? activeSearchGeneration
-    const requestId = ++latestSessionRequestId
-    searchSessionController?.abort()
+  const cancelPending = () => {
+    window.clearTimeout(timer)
+    activeRequest?.abort()
+    activeRequest = null
+    pendingRead.value = null
+  }
+
+  const loadSession = async (mode: ReadMode, attempt = 0): Promise<void> => {
+    const id = searchId
+    if (!id || isExpired.value) return
+
+    const page = mode === 'append' ? currentPage.value + 1 : 1
+    const query = options.buildQuery()
+    queryKey = JSON.stringify(query)
+    if (mode === 'resume') loading.value = true
+    pendingRead.value = mode
+    failedRead.value = null
     const controller = new AbortController()
-    searchSessionController = controller
+    activeRequest = controller
 
-    let session: SearchSessionResponse
     try {
-      session = await getSearchSession(searchId, {
-        ...options.buildQuery(),
-        page,
-      }, controller.signal)
-    } finally {
-      if (searchSessionController === controller) {
-        searchSessionController = null
+      const session = await requestWithTimeout(controller, signal =>
+        getSearchSession(id, { ...query, page }, signal))
+      if (controller !== activeRequest) return
+      // Route filters can change before the first response enables normal refreshes.
+      if (mode === 'resume' && JSON.stringify(options.buildQuery()) !== queryKey) return loadSession('resume')
+
+      setSession(session, mode === 'append')
+      error.value = session.errorMessage ?? null
+      currentPage.value = page
+      pendingRead.value = null
+      if (mode === 'resume') {
+        loading.value = false
+        options.onSearchAccepted()
       }
-    }
-
-    if (generation !== activeSearchGeneration || requestId !== latestSessionRequestId) {
-      return null
-    }
-
-    searchSession.value = session
-    loadedResults.value = append
-      ? mergeResultsById(loadedResults.value, session.response.results)
-      : [...session.response.results]
-    response.value = { ...session.response, results: [...loadedResults.value] }
-    error.value = session.errorMessage ?? null
-    currentPage.value = page
-    return session
-  }
-
-  const pollSearchSession = async (searchId: string, generation: number): Promise<void> => {
-    try {
-      const session = await loadSearchSession(searchId, { page: 1, append: false, generation })
-      if (!session || generation !== activeSearchGeneration) return
-
       if (session.status === 'running') {
-        pollingTimer = window.setTimeout(() => void pollSearchSession(searchId, generation), 1000)
-      } else {
-        stopPolling()
+        timer = window.setTimeout(() => void loadSession('poll'), POLL_INTERVAL_MS)
       }
     } catch (cause) {
-      if (generation === activeSearchGeneration && !isAbortError(cause)) {
-        error.value = cause instanceof Error ? cause.message : 'Unknown error'
-        stopPolling()
+      if (controller !== activeRequest) return
+
+      const { status, retryAfterMs = 0 } = (cause ?? {}) as { status?: number; retryAfterMs?: number }
+      const transient = !status || status === 408 || status === 429 || status >= 500
+      const delay = RETRY_DELAYS_MS[attempt]
+      if (mode !== 'append' && transient && delay !== undefined && retryAfterMs <= REQUEST_TIMEOUT_MS) {
+        timer = window.setTimeout(() => void loadSession(mode, attempt + 1), Math.max(delay, retryAfterMs))
+        return
       }
+
+      pendingRead.value = null
+      loading.value = false
+      failedRead.value = mode
+      isExpired.value = status === 404 || status === 410
+      error.value = isExpired.value
+        ? 'This search has expired. Start a new search to see current fares.'
+        : cause instanceof Error ? cause.message : 'Unable to load flight results.'
+    } finally {
+      if (controller === activeRequest) activeRequest = null
     }
   }
 
   const scheduleRefresh = () => {
-    if (!options.isReady() || !searchSession.value?.searchId) return
-    if (filterRefreshTimer !== null) window.clearTimeout(filterRefreshTimer)
+    if (!searchSession.value?.searchId || isExpired.value) return
+    const nextKey = JSON.stringify(options.buildQuery())
+    if (nextKey === queryKey) return
+    queryKey = nextKey
 
-    const searchId = searchSession.value.searchId
-    const generation = activeSearchGeneration
-    filterRefreshTimer = window.setTimeout(async () => {
-      filterRefreshTimer = null
-      try {
-        const session = await loadSearchSession(searchId, { page: 1, append: false, generation })
-        if (session?.status === 'running' && generation === activeSearchGeneration) {
-          stopPolling()
-          pollingTimer = window.setTimeout(() => void pollSearchSession(searchId, generation), 1000)
-        }
-      } catch (cause) {
-        if (generation === activeSearchGeneration && !isAbortError(cause)) {
-          error.value = cause instanceof Error ? cause.message : 'Unknown error'
-        }
-      }
-    }, 200)
+    // Invalidate the previous query immediately, including any page being appended.
+    cancelPending()
+    pendingRead.value = 'refresh'
+    failedRead.value = null
+    error.value = null
+    currentPage.value = 1
+    if (response.value) response.value.results = []
+    timer = window.setTimeout(() => void loadSession('refresh'), 200)
   }
 
-  const search = async () => {
-    const validationError = options.validateRequest()
-    if (validationError) {
-      error.value = validationError
-      return
-    }
-
-    const generation = ++activeSearchGeneration
-    latestSessionRequestId += 1
-    searchRequestController?.abort()
-    searchSessionController?.abort()
-    const controller = new AbortController()
-    searchRequestController = controller
-    stopPolling()
-    if (filterRefreshTimer !== null) {
-      window.clearTimeout(filterRefreshTimer)
-      filterRefreshTimer = null
-    }
-
-    loading.value = true
+  const resetSession = () => {
+    cancelPending()
+    searchId = null
+    lastExecutedSearchKey.value = null
+    loading.value = false
+    formError.value = null
     error.value = null
-    response.value = null
+    isExpired.value = false
+    failedRead.value = null
     searchSession.value = null
-    loadedResults.value = []
     currentPage.value = 1
     options.onSearchReset()
+  }
 
+  const search = async (resumeId?: string) => {
+    formError.value = options.validateRequest()
+    if (formError.value) return
+
+    resetSession()
+    loading.value = true
+    // Keep the URL as a draft until we have a session that a reload can resume.
+    const submittedKey = options.getSearchKey()
+    if (resumeId) {
+      searchId = resumeId
+      lastExecutedSearchKey.value = submittedKey
+      return loadSession('resume')
+    }
+
+    const controller = new AbortController()
+    activeRequest = controller
     try {
-      lastExecutedSearchKey.value = options.getSearchKey()
-      const session = await searchFlightsRequest(options.buildRequest(), controller.signal)
-      if (generation !== activeSearchGeneration) return
+      const session = await requestWithTimeout(controller, signal =>
+        searchFlightsRequest(options.buildRequest(), signal))
+      if (controller !== activeRequest) return
 
-      searchSession.value = session
-      loadedResults.value = [...session.response.results]
-      response.value = { ...session.response, results: [...loadedResults.value] }
+      searchId = session.searchId
+      lastExecutedSearchKey.value = submittedKey
+      setSession(session)
       loading.value = false
       options.onSearchAccepted()
-
-      if (session.status === 'running') {
-        await pollSearchSession(session.searchId, generation)
-      } else {
-        await loadSearchSession(session.searchId, { page: 1, append: false, generation })
-      }
+      await loadSession('poll')
     } catch (cause) {
-      if (generation === activeSearchGeneration && !isAbortError(cause)) {
-        error.value = cause instanceof Error ? cause.message : 'Unknown error'
-      }
+      if (controller !== activeRequest) return
+      loading.value = false
+      error.value = cause instanceof Error ? cause.message : 'Unable to start a search.'
     } finally {
-      if (searchRequestController === controller) searchRequestController = null
-      if (generation === activeSearchGeneration && !isPolling.value) loading.value = false
+      if (controller === activeRequest) activeRequest = null
     }
   }
 
   const loadNextPage = async () => {
-    if (!searchSession.value?.searchId || isLoadingMore.value || !hasMoreResults.value || isPolling.value) return
-    isLoadingMore.value = true
-    try {
-      await loadSearchSession(searchSession.value.searchId, {
-        page: currentPage.value + 1,
-        append: true,
-      })
-    } catch (cause) {
-      if (!isAbortError(cause)) error.value = cause instanceof Error ? cause.message : 'Unknown error'
-    } finally {
-      isLoadingMore.value = false
-    }
+    if (pendingRead.value || !hasMoreResults.value) return
+    await loadSession('append')
   }
 
-  const dispose = () => {
-    activeSearchGeneration += 1
-    latestSessionRequestId += 1
-    stopPolling()
-    if (filterRefreshTimer !== null) window.clearTimeout(filterRefreshTimer)
-    searchRequestController?.abort()
-    searchSessionController?.abort()
+  const retry = async () => {
+    if (!failedRead.value || isExpired.value) return
+    error.value = null
+    await loadSession(failedRead.value)
   }
 
   return {
     loading,
+    formError,
     error,
     response,
     searchSession,
     loadedResults,
     currentPage,
     isLoadingMore,
+    isRefreshing,
+    refreshFailed,
+    isExpired,
+    canRetry,
+    canRetryPage: computed(() => canRetry.value && failedRead.value === 'append'),
+    retry,
     isPolling,
     hasMoreResults,
     lastExecutedSearchKey,
+    resetSession,
     search,
     scheduleRefresh,
     loadNextPage,
-    dispose,
+    dispose: cancelPending,
   }
 }

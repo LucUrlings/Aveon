@@ -7,6 +7,7 @@ import {
   parseDateListParam,
   parseNumberParam,
   parseRangeParam,
+  parseStringListParam,
   setBooleanParam,
   setListParam,
   setNumberParam,
@@ -20,6 +21,18 @@ describe('searchRoute', () => {
     expect(parseNumberParam('not-a-number', 3)).toBe(3)
     expect(parseBooleanParam('false', true)).toBe(false)
     expect(parseRangeParam('1200-300', [0, 1439])).toEqual([300, 1200])
+  })
+
+  it('restores legacy end-of-day time filters as the last minute of the day', () => {
+    expect(parseRangeParam('1440-1440', [0, 1439])).toEqual([1439, 1439])
+    expect(parseRangeParam('1200-1440', [0, 1439])).toEqual([1200, 1439])
+  })
+
+  it('keeps commas inside seller names when restoring multiple selections', () => {
+    const query: Record<string, string> = {}
+    const sellers = ['FlightApi:Travel, Inc.', 'FlightApi:100% Travel']
+    setListParam(query, 'providers', sellers)
+    expect(parseStringListParam(query.providers ?? null)).toEqual(sellers)
   })
 
   it('builds stable search keys regardless of selection order', () => {

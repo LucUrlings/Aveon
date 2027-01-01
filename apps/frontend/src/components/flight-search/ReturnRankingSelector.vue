@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { SearchResult } from '../../features/flight-search/types'
-import { rankReturnOptions, type ReturnRanking } from '../../features/flight-search/returnRanking'
+import { rankReturnOptions, returnDuration, type ReturnRanking } from '../../features/flight-search/returnRanking'
 import { formatDuration, formatPrice } from './SearchResultCard.shared'
 
 const props = defineProps<{
@@ -20,10 +20,11 @@ const options: Array<{ value: ReturnRanking; label: string; description: string 
 ]
 
 const leadingResults = computed(() => Object.fromEntries(
-  options.map((option) => [option.value, rankReturnOptions(props.results, option.value)[0] ?? null]),
+  options.map((option) => {
+    const first = rankReturnOptions(props.results, option.value)[0]
+    return [option.value, first && (option.value !== 'fastest' || returnDuration(first) > 0) ? first : null]
+  }),
 ) as Record<ReturnRanking, SearchResult | null>)
-
-const returnDuration = (result: SearchResult) => result.legs[result.legs.length - 1]?.durationMinutes ?? result.totalDurationMinutes
 
 const moveSelection = (event: KeyboardEvent, currentIndex: number) => {
   const keyOffsets: Record<string, number> = {
@@ -72,11 +73,8 @@ const moveSelection = (event: KeyboardEvent, currentIndex: number) => {
         </span>
         <span v-if="leadingResults[option.value]" class="return-ranking-summary">
           <strong>{{ formatPrice(leadingResults[option.value]!.priceOptions[0].totalPrice.amount, leadingResults[option.value]!.priceOptions[0].totalPrice.currency) }}</strong>
-          <small>{{ formatDuration(returnDuration(leadingResults[option.value]!)) }} return</small>
-        </span>
-        <span v-else class="return-ranking-summary pending">
-          <strong>Pending</strong>
-          <small>Finding fares</small>
+          <small v-if="returnDuration(leadingResults[option.value]!) > 0">{{ formatDuration(returnDuration(leadingResults[option.value]!)) }} return</small>
+          <small v-else>Duration unavailable</small>
         </span>
       </button>
     </div>

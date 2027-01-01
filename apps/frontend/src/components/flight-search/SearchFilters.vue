@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { SearchStopFilterMetadata } from '../../features/flight-search/types'
 
 const props = withDefaults(defineProps<{
@@ -18,6 +18,12 @@ const props = withDefaults(defineProps<{
 })
 
 const maxDurationMinutes = defineModel<number>('maxDurationMinutes', { required: true })
+// A saved limit can exceed the longest flight after another filter changes.
+const durationLabelMinutes = computed(() => maxDurationMinutes.value || props.availableMaxDurationMinutes)
+const sliderMinutes = computed({
+  get: () => Math.min(durationLabelMinutes.value, props.availableMaxDurationMinutes),
+  set: (minutes: number) => { maxDurationMinutes.value = minutes >= props.availableMaxDurationMinutes ? 0 : minutes },
+})
 const includeDirectFlights = defineModel<boolean>('includeDirectFlights', { required: true })
 const includeOneStopFlights = defineModel<boolean>('includeOneStopFlights', { required: true })
 const includeTwoPlusStopFlights = defineModel<boolean>('includeTwoPlusStopFlights', { required: true })
@@ -69,22 +75,16 @@ const formatDuration = (minutes: number) => {
   return `${hours}h ${mins}m`
 }
 
-const ensureOrderedRange = (
-  range: [number, number],
-  changedIndex: 0 | 1,
-  rawValue: number,
-  minValue: number,
-  maxValue: number,
-) => {
-  const nextValue = Math.min(maxValue, Math.max(minValue, rawValue))
-
-  if (changedIndex === 0) {
-    range[0] = Math.min(nextValue, range[1])
-    return
-  }
-
-  range[1] = Math.max(nextValue, range[0])
+const updateTimeRange = (range: [number, number], index: 0 | 1, event: Event) => {
+  const input = event.target as HTMLInputElement
+  const minutes = Math.min(input.valueAsNumber, 1439)
+  range[index] = index === 0 ? Math.min(minutes, range[1]) : Math.max(minutes, range[0])
+  // When the handles already touch, clamping leaves the model unchanged and Vue won't rerender.
+  input.valueAsNumber = range[index]
 }
+
+// At 23:59 the handles overlap and only the start handle can move.
+const getStartHandleStyle = (range: [number, number]) => range[0] === 1439 ? { zIndex: 1 } : undefined
 
 const getRangeStyle = (range: [number, number]) => {
   const start = (range[0] / 1440) * 100
@@ -136,24 +136,27 @@ const toggleSection = (section: keyof typeof expandedSections.value) => {
           <div class="filter-section-inner time-filter-group">
             <div class="time-filter-header">
               <span class="filter-label">{{ props.selectedOutboundLegId ? 'Max return duration' : 'Max duration' }}</span>
-              <strong>{{ formatDuration(maxDurationMinutes) }}</strong>
+              <strong>{{ durationLabelMinutes ? formatDuration(durationLabelMinutes) : 'Unavailable' }}</strong>
             </div>
-            <div class="single-range-slider">
+            <div v-if="availableMaxDurationMinutes" class="single-range-slider">
               <div class="range-slider-track" />
               <div
                 class="range-slider-selected"
-                :style="{ left: '0%', width: `${availableMaxDurationMinutes > 0 ? (maxDurationMinutes / availableMaxDurationMinutes) * 100 : 0}%` }"
+                :style="{ left: '0%', width: `${(sliderMinutes / availableMaxDurationMinutes) * 100}%` }"
               />
               <input
-                :value="maxDurationMinutes"
+                :value="sliderMinutes"
                 type="range"
                 :aria-label="props.selectedOutboundLegId ? 'Maximum return flight duration' : 'Maximum journey duration'"
-                min="0"
+                :min="Math.min(15, availableMaxDurationMinutes)"
                 :max="availableMaxDurationMinutes"
-                step="15"
-                @input="maxDurationMinutes = Number(($event.target as HTMLInputElement).value)"
+                :step="availableMaxDurationMinutes % 15 === 0 && sliderMinutes % 15 === 0 ? 15 : 1"
+                @input="sliderMinutes = Number(($event.target as HTMLInputElement).value)"
               />
             </div>
+            <button v-if="maxDurationMinutes > 0 && maxDurationMinutes >= availableMaxDurationMinutes" type="button" @click="maxDurationMinutes = 0">
+              Clear duration limit
+            </button>
           </div>
         </div>
       </section>
@@ -173,12 +176,13 @@ const toggleSection = (section: keyof typeof expandedSections.value) => {
               <div class="range-slider-selected" :style="getRangeStyle(departureTimeRange)" />
               <input
                 :value="departureTimeRange[0]"
+                :style="getStartHandleStyle(departureTimeRange)"
                 type="range"
                 :aria-label="`${props.tripType === 'return' ? 'Outbound' : 'Flight'} departure time from`"
                 min="0"
                 max="1440"
                 step="15"
-                @input="ensureOrderedRange(departureTimeRange, 0, Number(($event.target as HTMLInputElement).value), 0, 1440)"
+                @input="updateTimeRange(departureTimeRange, 0, $event)"
               />
               <input
                 :value="departureTimeRange[1]"
@@ -187,7 +191,7 @@ const toggleSection = (section: keyof typeof expandedSections.value) => {
                 min="0"
                 max="1440"
                 step="15"
-                @input="ensureOrderedRange(departureTimeRange, 1, Number(($event.target as HTMLInputElement).value), 0, 1440)"
+                @input="updateTimeRange(departureTimeRange, 1, $event)"
               />
             </div>
           </div>
@@ -209,12 +213,13 @@ const toggleSection = (section: keyof typeof expandedSections.value) => {
               <div class="range-slider-selected" :style="getRangeStyle(arrivalTimeRange)" />
               <input
                 :value="arrivalTimeRange[0]"
+                :style="getStartHandleStyle(arrivalTimeRange)"
                 type="range"
                 :aria-label="`${props.tripType === 'return' ? 'Outbound' : 'Flight'} arrival time from`"
                 min="0"
                 max="1440"
                 step="15"
-                @input="ensureOrderedRange(arrivalTimeRange, 0, Number(($event.target as HTMLInputElement).value), 0, 1440)"
+                @input="updateTimeRange(arrivalTimeRange, 0, $event)"
               />
               <input
                 :value="arrivalTimeRange[1]"
@@ -223,7 +228,7 @@ const toggleSection = (section: keyof typeof expandedSections.value) => {
                 min="0"
                 max="1440"
                 step="15"
-                @input="ensureOrderedRange(arrivalTimeRange, 1, Number(($event.target as HTMLInputElement).value), 0, 1440)"
+                @input="updateTimeRange(arrivalTimeRange, 1, $event)"
               />
             </div>
           </div>
@@ -231,7 +236,7 @@ const toggleSection = (section: keyof typeof expandedSections.value) => {
       </section>
 
       <section
-        v-if="props.tripType === 'return'"
+        v-if="props.selectedOutboundLegId"
         class="filter-section"
         :class="{ open: expandedSections.returnDeparture }"
       >
@@ -247,12 +252,13 @@ const toggleSection = (section: keyof typeof expandedSections.value) => {
               <div class="range-slider-selected" :style="getRangeStyle(returnDepartureTimeRange)" />
               <input
                 :value="returnDepartureTimeRange[0]"
+                :style="getStartHandleStyle(returnDepartureTimeRange)"
                 type="range"
                 aria-label="Return departure time from"
                 min="0"
                 max="1440"
                 step="15"
-                @input="ensureOrderedRange(returnDepartureTimeRange, 0, Number(($event.target as HTMLInputElement).value), 0, 1440)"
+                @input="updateTimeRange(returnDepartureTimeRange, 0, $event)"
               />
               <input
                 :value="returnDepartureTimeRange[1]"
@@ -261,7 +267,7 @@ const toggleSection = (section: keyof typeof expandedSections.value) => {
                 min="0"
                 max="1440"
                 step="15"
-                @input="ensureOrderedRange(returnDepartureTimeRange, 1, Number(($event.target as HTMLInputElement).value), 0, 1440)"
+                @input="updateTimeRange(returnDepartureTimeRange, 1, $event)"
               />
             </div>
           </div>
@@ -269,7 +275,7 @@ const toggleSection = (section: keyof typeof expandedSections.value) => {
       </section>
 
       <section
-        v-if="props.tripType === 'return'"
+        v-if="props.selectedOutboundLegId"
         class="filter-section"
         :class="{ open: expandedSections.returnArrival }"
       >
@@ -285,12 +291,13 @@ const toggleSection = (section: keyof typeof expandedSections.value) => {
               <div class="range-slider-selected" :style="getRangeStyle(returnArrivalTimeRange)" />
               <input
                 :value="returnArrivalTimeRange[0]"
+                :style="getStartHandleStyle(returnArrivalTimeRange)"
                 type="range"
                 aria-label="Return arrival time from"
                 min="0"
                 max="1440"
                 step="15"
-                @input="ensureOrderedRange(returnArrivalTimeRange, 0, Number(($event.target as HTMLInputElement).value), 0, 1440)"
+                @input="updateTimeRange(returnArrivalTimeRange, 0, $event)"
               />
               <input
                 :value="returnArrivalTimeRange[1]"
@@ -299,7 +306,7 @@ const toggleSection = (section: keyof typeof expandedSections.value) => {
                 min="0"
                 max="1440"
                 step="15"
-                @input="ensureOrderedRange(returnArrivalTimeRange, 1, Number(($event.target as HTMLInputElement).value), 0, 1440)"
+                @input="updateTimeRange(returnArrivalTimeRange, 1, $event)"
               />
             </div>
           </div>

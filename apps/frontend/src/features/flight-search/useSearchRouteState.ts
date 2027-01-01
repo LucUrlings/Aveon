@@ -1,11 +1,12 @@
-import { onBeforeUnmount, ref, watch, type Ref } from 'vue'
-import { useRoute, useRouter, type LocationQuery } from 'vue-router'
+import { onBeforeUnmount, watch, type Ref } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter, type LocationQuery, type RouteLocationNormalized } from 'vue-router'
 import { fetchAirportSuggestions } from './api'
 import { normalizeAdultCount } from './passengers'
-import type { AirportOption, SearchResponse } from './types'
+import type { AirportOption } from './types'
+import type { ReturnRanking } from './returnRanking'
+import type { useSearchDates } from './useSearchDates'
+import type { useSearchFilters } from './useSearchFilters'
 import {
-  buildSearchRequestKey,
-  getExplicitSelection,
   getQueryString,
   parseBooleanParam,
   parseCodeListParam,
@@ -15,60 +16,37 @@ import {
   parseStringListParam,
   setBooleanParam,
   setListParam,
-  setNumberParam,
   setRangeParam,
 } from './searchRoute'
 
-type TripType = 'oneWay' | 'return'
-type TimeRange = [number, number]
 type ReadonlyRef<T> = Readonly<Ref<T>>
 
-type SearchRouteStateOptions = {
+type SearchRouteStateOptions = ReturnType<typeof useSearchDates> & ReturnType<typeof useSearchFilters> & {
   originAirports: Ref<AirportOption[]>
   destinationAirports: Ref<AirportOption[]>
-  selectedDepartureDates: Ref<string[]>
-  departureDateFrom: Ref<string | null>
-  departureDateTo: Ref<string | null>
-  tripType: Ref<TripType>
-  selectedReturnDates: Ref<string[]>
-  returnDateFrom: Ref<string | null>
-  returnDateTo: Ref<string | null>
   adults: Ref<number>
   cabinClass: Ref<string>
-  includeDirectFlights: Ref<boolean>
-  includeOneStopFlights: Ref<boolean>
-  includeTwoPlusStopFlights: Ref<boolean>
-  selectedProviders: Ref<string[]>
-  selectedAirlines: Ref<string[]>
-  selectedDepartureAirports: Ref<string[]>
-  selectedArrivalAirports: Ref<string[]>
-  maxDurationMinutes: Ref<number>
-  departureTimeRange: Ref<TimeRange>
-  arrivalTimeRange: Ref<TimeRange>
-  returnDepartureTimeRange: Ref<TimeRange>
-  returnArrivalTimeRange: Ref<TimeRange>
   selectedOutboundLegId: Ref<string | null>
   selectedReturnLegId: Ref<string | null>
-  response: ReadonlyRef<SearchResponse | null>
-  providerFilters: ReadonlyRef<string[]>
-  airlineFilters: ReadonlyRef<string[]>
-  departureAirportFilters: ReadonlyRef<string[]>
-  arrivalAirportFilters: ReadonlyRef<string[]>
-  availableMaxDurationMinutes: ReadonlyRef<number>
+  outboundPriceOptionId: Ref<string | null>
+  returnRanking: Ref<ReturnRanking>
+  searchId: ReadonlyRef<string | undefined>
+  currentKey: () => string | null
+  automaticStops: Ref<number | null>
   lastExecutedSearchKey: ReadonlyRef<string | null>
-  search: () => void | Promise<void>
-  onReady: () => void
+  search: (resumeId?: string) => void | Promise<void>
+  onRouteApplied: (isDraft: boolean, fareChanged: boolean) => void
 }
 
-const filterQueryKeys = [
-  'direct', 'oneStop', 'twoPlusStop', 'providers', 'airlines',
-  'departureAirports', 'arrivalAirports', 'maxDuration', 'departureTime',
-  'arrivalTime', 'returnDepartureTime', 'returnArrivalTime',
-  'outboundLegId', 'returnLegId',
-]
+const sessionStorageKey = (key: string) => `aveon.search.session:${key}`
 
-const hasActiveFilterQuery = (query: LocationQuery) =>
-  filterQueryKeys.some((key) => query[key] !== undefined)
+const getSavedSessionId = (key: string) => {
+  try {
+    return sessionStorage.getItem(sessionStorageKey(key)) ?? undefined
+  } catch {
+    return undefined
+  }
+}
 
 const buildAirportOption = (code: string): AirportOption => ({
   code,
@@ -76,28 +54,26 @@ const buildAirportOption = (code: string): AirportOption => ({
   displayLabel: code,
 })
 
-const getSearchRequestKeyFromQuery = (query: LocationQuery) => {
-  const origins = parseCodeListParam(getQueryString(query.origins))
-  const destinations = parseCodeListParam(getQueryString(query.destinations))
-  const dates = parseDateListParam(getQueryString(query.dates))
-  if (origins.length === 0 || destinations.length === 0 || dates.length === 0) return null
-
-  return buildSearchRequestKey(
-    origins,
-    destinations,
-    dates,
-    getQueryString(query.tripType) === 'return' ? 'return' : 'oneWay',
-    parseDateListParam(getQueryString(query.returnDates)),
-    normalizeAdultCount(parseNumberParam(getQueryString(query.adults), 1)),
-    getQueryString(query.cabinClass)?.trim() || 'economy',
-  )
+const getCabinClass = (query: LocationQuery) => {
+  const cabin = getQueryString(query.cabinClass)?.trim().toLowerCase() || 'economy'
+  return cabin === 'premium economy' || cabin === 'premiumeconomy' ? 'premium_economy' : cabin
 }
 
 export const useSearchRouteState = (options: SearchRouteStateOptions) => {
   const route = useRoute()
   const router = useRouter()
-  const hasHydratedFiltersFromUrl = ref(false)
-  const prefillOnly = ref(false)
+  let linkedSearchKey: string | null = null
+  watch(options.searchId, id => {
+    // Keep the last accepted session while a new submission is pending or rejected.
+    const key = options.lastExecutedSearchKey.value
+    if (!id || !key) return
+    linkedSearchKey = key
+    try {
+      sessionStorage.setItem(sessionStorageKey(key), id)
+    } catch {
+      // A shared link can still start a fresh search when browser storage is disabled.
+    }
+  })
   let isReady = false
   let isSyncingRoute = false
   let disposed = false
@@ -111,7 +87,7 @@ export const useSearchRouteState = (options: SearchRouteStateOptions) => {
     const pending = pendingAirportLookups.get(code)
     if (pending) return pending
 
-    const lookup = fetchAirportSuggestions(code, airportLookupController.signal)
+    const lookup = fetchAirportSuggestions(code, airportLookupController.signal, true)
       .then(matches => matches.find(airport => airport.code === code) ?? null)
       .catch(() => null)
       .then(airport => {
@@ -126,7 +102,7 @@ export const useSearchRouteState = (options: SearchRouteStateOptions) => {
   const applyAirportCodes = (codes: string[], airports: Ref<AirportOption[]>) => {
     const existing = new Map(airports.value.map(airport => [airport.code, airport]))
     airports.value = codes.map(code => airportOptionCache.get(code) ?? existing.get(code) ?? buildAirportOption(code))
-    const unresolvedCodes = codes.filter(code => !airportOptionCache.has(code))
+    const unresolvedCodes = codes.filter(code => !airportOptionCache.has(code) && !existing.get(code)?.name)
     if (unresolvedCodes.length === 0) return
 
     void Promise.all(unresolvedCodes.map(lookupAirport)).then(() => {
@@ -137,134 +113,156 @@ export const useSearchRouteState = (options: SearchRouteStateOptions) => {
 
   const applyUrlState = () => {
     const query = route.query
-    prefillOnly.value = getQueryString(query.prefill) === 'true'
     const origins = parseCodeListParam(getQueryString(query.origins))
     const destinations = parseCodeListParam(getQueryString(query.destinations))
     const departureDates = parseDateListParam(getQueryString(query.dates))
 
-    if (origins.length > 0) applyAirportCodes(origins, options.originAirports)
-    if (destinations.length > 0) applyAirportCodes(destinations, options.destinationAirports)
-    if (departureDates.length > 0) {
+    // Missing fields use the form defaults. Empty fields were cleared in a draft.
+    if (query.origins !== undefined) applyAirportCodes(origins, options.originAirports)
+    if (query.destinations !== undefined) applyAirportCodes(destinations, options.destinationAirports)
+    if (query.dates !== undefined) {
       options.selectedDepartureDates.value = departureDates
-      options.departureDateFrom.value = departureDates[0]
-      options.departureDateTo.value = departureDates.at(-1) ?? null
+      options.departureDateFrom.value = departureDates[0] ?? ''
+      options.departureDateTo.value = departureDates.at(-1) ?? ''
     }
 
     options.tripType.value = getQueryString(query.tripType) === 'return' ? 'return' : 'oneWay'
-    const returnDates = parseDateListParam(getQueryString(query.returnDates))
+    const returnDatesParam = options.tripType.value === 'return' ? query.returnDates : undefined
+    const returnDates = parseDateListParam(getQueryString(returnDatesParam))
+    const emptyReturnDate = returnDatesParam === undefined ? null : ''
     options.selectedReturnDates.value = returnDates
-    options.returnDateFrom.value = returnDates[0] ?? null
-    options.returnDateTo.value = returnDates.at(-1) ?? null
+    options.returnDateFrom.value = returnDates[0] ?? emptyReturnDate
+    options.returnDateTo.value = returnDates.at(-1) ?? emptyReturnDate
     options.adults.value = normalizeAdultCount(
-      parseNumberParam(getQueryString(query.adults), options.adults.value),
-      options.adults.value,
+      parseNumberParam(getQueryString(query.adults), 1),
     )
-    options.cabinClass.value = getQueryString(query.cabinClass)?.trim() || options.cabinClass.value
-    options.includeDirectFlights.value = parseBooleanParam(getQueryString(query.direct), options.includeDirectFlights.value)
-    options.includeOneStopFlights.value = parseBooleanParam(getQueryString(query.oneStop), options.includeOneStopFlights.value)
-    options.includeTwoPlusStopFlights.value = parseBooleanParam(getQueryString(query.twoPlusStop), options.includeTwoPlusStopFlights.value)
+    options.cabinClass.value = getCabinClass(query)
+    options.automaticStops.value = query.direct == null && query.oneStop == null && query.twoPlusStop == null ? 0 : null
+    options.includeDirectFlights.value = parseBooleanParam(getQueryString(query.direct), true)
+    options.includeOneStopFlights.value = parseBooleanParam(getQueryString(query.oneStop), false)
+    options.includeTwoPlusStopFlights.value = parseBooleanParam(getQueryString(query.twoPlusStop), false)
     options.selectedProviders.value = parseStringListParam(getQueryString(query.providers))
     options.selectedAirlines.value = parseStringListParam(getQueryString(query.airlines))
     options.selectedDepartureAirports.value = parseCodeListParam(getQueryString(query.departureAirports))
     options.selectedArrivalAirports.value = parseCodeListParam(getQueryString(query.arrivalAirports))
-    options.maxDurationMinutes.value = parseNumberParam(getQueryString(query.maxDuration), options.maxDurationMinutes.value)
-    options.departureTimeRange.value = parseRangeParam(getQueryString(query.departureTime), options.departureTimeRange.value)
-    options.arrivalTimeRange.value = parseRangeParam(getQueryString(query.arrivalTime), options.arrivalTimeRange.value)
-    options.returnDepartureTimeRange.value = parseRangeParam(getQueryString(query.returnDepartureTime), options.returnDepartureTimeRange.value)
-    options.returnArrivalTimeRange.value = parseRangeParam(getQueryString(query.returnArrivalTime), options.returnArrivalTimeRange.value)
-    options.selectedOutboundLegId.value = getQueryString(query.outboundLegId)
-    options.selectedReturnLegId.value = getQueryString(query.returnLegId)
-    hasHydratedFiltersFromUrl.value = hasActiveFilterQuery(query)
+    options.maxDurationMinutes.value = parseNumberParam(getQueryString(query.maxDuration), 0)
+    options.departureTimeRange.value = parseRangeParam(getQueryString(query.departureTime), [0, 1439])
+    options.arrivalTimeRange.value = parseRangeParam(getQueryString(query.arrivalTime), [0, 1439])
+    options.returnDepartureTimeRange.value = parseRangeParam(getQueryString(query.returnDepartureTime), [0, 1439])
+    options.returnArrivalTimeRange.value = parseRangeParam(getQueryString(query.returnArrivalTime), [0, 1439])
+    const outbound = options.tripType.value === 'return' ? getQueryString(query.outboundLegId) : null
+    const priceOption = outbound && getQueryString(query.outboundPriceOptionId)
+    const fareChanged = outbound !== options.selectedOutboundLegId.value || priceOption !== options.outboundPriceOptionId.value
+    options.selectedOutboundLegId.value = outbound
+    options.selectedReturnLegId.value = outbound && getQueryString(query.returnLegId)
+    options.outboundPriceOptionId.value = priceOption
+    const ranking = getQueryString(query.ranking)
+    options.returnRanking.value = ranking === 'fastest' || ranking === 'cheapest' ? ranking : 'best'
+
+    // Form defaults must never turn an incomplete link into a paid search.
+    linkedSearchKey = origins.length && destinations.length && departureDates.length ? options.currentKey() : null
+    const isDraft = getQueryString(query.prefill) === 'true'
+    options.onRouteApplied(isDraft, fareChanged)
+    if (!isDraft && linkedSearchKey && linkedSearchKey !== options.lastExecutedSearchKey.value) {
+      void options.search(getSavedSessionId(linkedSearchKey))
+    }
   }
 
+  // Keep filters through a failed start or restart, and discard them for an edited trip.
+  const isPendingLinkedSearch = () => !options.lastExecutedSearchKey.value &&
+    linkedSearchKey !== null && linkedSearchKey === options.currentKey()
+
   const buildQuery = () => {
-    const query: Record<string, string> = {}
-    setListParam(query, 'origins', options.originAirports.value.map((airport) => airport.code))
-    setListParam(query, 'destinations', options.destinationAirports.value.map((airport) => airport.code))
-    setListParam(query, 'dates', options.selectedDepartureDates.value)
+    const query: Record<string, string> = {
+      origins: options.originAirports.value.map(airport => airport.code).join(','),
+      destinations: options.destinationAirports.value.map(airport => airport.code).join(','),
+      dates: options.selectedDepartureDates.value.join(','),
+    }
     if (options.tripType.value === 'return') {
       query.tripType = 'return'
-      setListParam(query, 'returnDates', options.selectedReturnDates.value)
+      query.returnDates = options.selectedReturnDates.value.join(',')
     }
     query.adults = String(options.adults.value)
     if (options.cabinClass.value !== 'economy') query.cabinClass = options.cabinClass.value
 
-    setBooleanParam(query, 'direct', options.includeDirectFlights.value, true)
-    setBooleanParam(query, 'oneStop', options.includeOneStopFlights.value, false)
-    setBooleanParam(query, 'twoPlusStop', options.includeTwoPlusStopFlights.value, false)
-    setListParam(query, 'providers', getExplicitSelection(options.selectedProviders.value, options.providerFilters.value))
-    setListParam(query, 'airlines', getExplicitSelection(options.selectedAirlines.value, options.airlineFilters.value))
-    setListParam(query, 'departureAirports', getExplicitSelection(options.selectedDepartureAirports.value, options.departureAirportFilters.value))
-    setListParam(query, 'arrivalAirports', getExplicitSelection(options.selectedArrivalAirports.value, options.arrivalAirportFilters.value))
-    setNumberParam(query, 'maxDuration', options.maxDurationMinutes.value, options.response.value ? options.availableMaxDurationMinutes.value : 0)
+    if (!options.lastExecutedSearchKey.value || options.currentKey() !== options.lastExecutedSearchKey.value) {
+      query.prefill = 'true'
+      if (!isPendingLinkedSearch()) return query
+    }
+
+    if (options.automaticStops.value === null) {
+      // An explicit direct-only choice must survive a reload even if there are no direct flights.
+      query.direct = options.includeDirectFlights.value ? '1' : '0'
+      setBooleanParam(query, 'oneStop', options.includeOneStopFlights.value, false)
+      setBooleanParam(query, 'twoPlusStop', options.includeTwoPlusStopFlights.value, false)
+    }
+    setListParam(query, 'providers', options.selectedProviders.value)
+    setListParam(query, 'airlines', options.selectedAirlines.value)
+    setListParam(query, 'departureAirports', options.selectedDepartureAirports.value)
+    setListParam(query, 'arrivalAirports', options.selectedArrivalAirports.value)
+    if (options.maxDurationMinutes.value > 0) query.maxDuration = String(options.maxDurationMinutes.value)
     setRangeParam(query, 'departureTime', options.departureTimeRange.value, [0, 1439])
     setRangeParam(query, 'arrivalTime', options.arrivalTimeRange.value, [0, 1439])
 
-    if (options.tripType.value === 'return') {
+    if (options.selectedOutboundLegId.value) {
       setRangeParam(query, 'returnDepartureTime', options.returnDepartureTimeRange.value, [0, 1439])
       setRangeParam(query, 'returnArrivalTime', options.returnArrivalTimeRange.value, [0, 1439])
-      if (options.selectedOutboundLegId.value) query.outboundLegId = options.selectedOutboundLegId.value
+      query.outboundLegId = options.selectedOutboundLegId.value
+      if (options.outboundPriceOptionId.value) query.outboundPriceOptionId = options.outboundPriceOptionId.value
+      if (options.returnRanking.value !== 'best') query.ranking = options.returnRanking.value
       if (options.selectedReturnLegId.value) query.returnLegId = options.selectedReturnLegId.value
     }
-    if (prefillOnly.value) query.prefill = 'true'
     return query
   }
 
+  // Replacing the query while the next page loads would cancel the navigation.
+  let leavingFor: RouteLocationNormalized | undefined
+  onBeforeRouteLeave(to => { leavingFor = to })
+
   const updateRouteState = async () => {
-    if (!isReady || isSyncingRoute) return
+    if (!isReady || isSyncingRoute || leavingFor) return
+    const query = buildQuery()
     isSyncingRoute = true
     try {
-      await router.replace({ query: buildQuery() })
+      await router.replace({ query })
     } finally {
       isSyncingRoute = false
+      if (!disposed && JSON.stringify(query) !== JSON.stringify(buildQuery())) void updateRouteState()
     }
   }
 
-  const syncSearchFromRoute = () => {
-    if (prefillOnly.value) return
-    const routeSearchKey = getSearchRequestKeyFromQuery(route.query)
-    if (routeSearchKey && routeSearchKey !== options.lastExecutedSearchKey.value) void options.search()
+  const resumeRouteSync = (to: RouteLocationNormalized) => {
+    if (leavingFor !== to) return
+    leavingFor = undefined
+    void updateRouteState()
   }
+  const removeAfterEach = router.afterEach((to, _, failure) => {
+    if (failure) resumeRouteSync(to)
+  })
+  const removeOnError = router.onError((_, to) => resumeRouteSync(to))
 
-  const routeStateRefs = [
-    options.originAirports, options.destinationAirports, options.tripType,
-    options.selectedDepartureDates, options.returnDateFrom, options.returnDateTo,
-    options.selectedReturnDates, options.adults, options.cabinClass,
-    options.includeDirectFlights, options.includeOneStopFlights, options.includeTwoPlusStopFlights,
-    options.selectedProviders, options.selectedAirlines, options.selectedDepartureAirports,
-    options.selectedArrivalAirports, options.maxDurationMinutes, options.departureTimeRange,
-    options.arrivalTimeRange, options.returnDepartureTimeRange, options.returnArrivalTimeRange,
-    options.selectedOutboundLegId, options.selectedReturnLegId,
-  ]
-
-  watch(routeStateRefs, () => void updateRouteState(), { deep: true })
+  watch(buildQuery, updateRouteState)
   watch(
-    () => route.query,
+    // Hash-only navigation creates a new query object without changing the trip.
+    () => JSON.stringify(route.query),
     () => {
       if (isSyncingRoute) return
       applyUrlState()
-      syncSearchFromRoute()
     },
   )
 
   const initialize = () => {
     applyUrlState()
     isReady = true
-    options.onReady()
-    void updateRouteState()
-    syncSearchFromRoute()
-  }
-
-  const consumePrefill = () => {
-    if (!prefillOnly.value) return
-    prefillOnly.value = false
     void updateRouteState()
   }
 
   onBeforeUnmount(() => {
     disposed = true
+    removeAfterEach()
+    removeOnError()
     airportLookupController.abort()
   })
 
-  return { hasHydratedFiltersFromUrl, initialize, consumePrefill }
+  return { initialize, isPendingLinkedSearch }
 }

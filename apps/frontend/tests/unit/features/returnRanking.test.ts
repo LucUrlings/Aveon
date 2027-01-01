@@ -45,4 +45,17 @@ describe('rankReturnOptions', () => {
   it('does not promote a marginally cheaper but dramatically longer return as best value', () => {
     expect(rankReturnOptions([fastest, cheapDetour, balanced], 'best')[0].id).toBe('fastest')
   })
+
+  it('keeps a return without a duration available without calling it the fastest', () => {
+    const unknown = makeResult('unknown', 189, 0)
+    expect(rankReturnOptions([unknown, fastest], 'fastest')[0].id).toBe('fastest')
+    expect(rankReturnOptions([unknown, fastest], 'best')[0].id).toBe('fastest')
+    expect(rankReturnOptions([unknown, fastest], 'cheapest')[0].id).toBe('unknown')
+  })
+
+  it('matches the server by preferring the cheaper fare when recommended scores tie', () => {
+    const cheaper = makeResult('cheaper', 100.40, 195)
+    const faster = makeResult('faster', 102.91, 180)
+    expect(rankReturnOptions([faster, cheaper], 'best')[0].id).toBe('cheaper')
+  })
 })

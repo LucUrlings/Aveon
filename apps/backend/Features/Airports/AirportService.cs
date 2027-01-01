@@ -8,7 +8,7 @@ public sealed class AirportService(
     IAirportLookupProvider airportLookupProvider,
     IAirportCatalogRepository airportCatalog) : IAirportService
 {
-    public async Task<AirportLookupResponse> SearchAsync(string query, CancellationToken cancellationToken)
+    public async Task<AirportLookupResponse> SearchAsync(string query, CancellationToken cancellationToken, bool exact = false)
     {
         var trimmedQuery = query.Trim();
         if (string.IsNullOrWhiteSpace(trimmedQuery))
@@ -18,7 +18,7 @@ public sealed class AirportService(
 
         var normalizedQuery = trimmedQuery.ToUpperInvariant();
         var exactCatalogMatches = await airportCatalog.GetByIdentifiersAsync([normalizedQuery], cancellationToken);
-        if (normalizedQuery.Length == 4 && exactCatalogMatches.TryGetValue(normalizedQuery, out var exactAirport))
+        if ((exact || normalizedQuery.Length == 4) && exactCatalogMatches.TryGetValue(normalizedQuery, out var exactAirport))
         {
             return new AirportLookupResponse([FromCatalog(exactAirport)]);
         }

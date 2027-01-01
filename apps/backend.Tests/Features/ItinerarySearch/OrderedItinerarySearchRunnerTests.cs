@@ -283,7 +283,7 @@ public sealed class OrderedItinerarySearchRunnerTests
         public ValueTask<IDisposable> AcquireAsync(CancellationToken cancellationToken) => throw new InvalidOperationException("The ordered runner must not acquire provider permits.");
         public void RecordCacheHit() { }
         public void RecordLiveCall() { }
-        public void RecordThrottledResponse() { }
+        public void RecordThrottledResponse(TimeSpan retryDelay) { }
     }
 
     private sealed class BlockingProvider : IFlightSearchProvider

@@ -230,6 +230,14 @@ h2 {
   font-size: 0.88rem;
 }
 
+@media (width > 960px) {
+  /* The return calendar needs to open toward the departure field. */
+  .field-wide + .field-wide :deep(.date-range-popover) {
+    left: auto;
+    right: 0;
+  }
+}
+
 .suggestions-list {
   position: absolute;
   top: calc(100% + 4px);

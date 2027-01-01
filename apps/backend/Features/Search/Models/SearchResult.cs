@@ -5,5 +5,6 @@ public record SearchResult(
     bool IsRoundTrip,
     List<SearchResultLeg> Legs,
     int TotalDurationMinutes,
-    List<SearchResultPriceOption> PriceOptions
+    List<SearchResultPriceOption> PriceOptions,
+    bool IsBundleOnly = false
 );

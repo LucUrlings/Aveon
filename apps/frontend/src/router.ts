@@ -111,11 +111,13 @@ export const router = createRouter({
   },
 })
 
-router.beforeEach((to) => {
+router.beforeEach((to, from) => {
+  // The header and footer link to the bare search page, which would clear the current trip.
+  if (from.name === 'search' && to.fullPath === '/search') return false
   if (!isLegacyRootSearch(to.path, to.query)) return true
   return { path: '/search', query: to.query, replace: true }
 })
 
-router.afterEach((to) => {
-  if (to.meta.seo) applyPageMetadata({ ...to.meta.seo, path: to.path })
+router.afterEach((to, from, failure) => {
+  if (!failure && to.name !== from.name && to.meta.seo) applyPageMetadata({ ...to.meta.seo, path: to.path })
 })

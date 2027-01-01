@@ -410,7 +410,7 @@ public sealed class OptimizedItinerarySearchRunnerTests
         public ValueTask<IDisposable> AcquireAsync(CancellationToken cancellationToken) => throw new InvalidOperationException("The optimizer must not acquire provider permits outside FlightApiClient.");
         public void RecordCacheHit() { }
         public void RecordLiveCall() { }
-        public void RecordThrottledResponse() { }
+        public void RecordThrottledResponse(TimeSpan retryDelay) { }
     }
 
     private sealed class ConcurrentStore : IItinerarySearchSessionStore

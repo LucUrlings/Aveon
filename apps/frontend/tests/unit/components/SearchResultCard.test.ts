@@ -229,6 +229,14 @@ describe('SearchResultCard', () => {
     expect(wrapper.find('.difference-badge').exists()).toBe(false)
   })
 
+  it('does not display missing flight durations as zero minutes', () => {
+    const result = structuredClone(directResult)
+    result.totalDurationMinutes = result.legs[0].durationMinutes = result.legs[0].segments[0].durationMinutes = 0
+    const wrapper = mount(SearchResultCard, { props: { result, expanded: false } })
+    expect(wrapper.text()).toContain('Duration unavailable')
+    expect(wrapper.text()).not.toContain('0h 0m')
+  })
+
   it('summarizes connecting one-way fares with the stop and layover', () => {
     const wrapper = mount(SearchResultCard, {
       props: {
@@ -242,6 +250,33 @@ describe('SearchResultCard', () => {
     expect(chips).not.toContain('Aer Lingus, Wizz Air Malta')
 
     expect(wrapper.find('.difference-badge').exists()).toBe(false)
+  })
+
+  it('keeps the stop without inventing a layover when the connection time is missing', () => {
+    const result = structuredClone(connectingOneWayResult)
+    const first = result.legs[0].segments[0]
+    first.arrivalLocalTime = '0001-01-01T00:00:00'
+    first.durationMinutes = 0
+
+    const wrapper = mount(SearchResultCard, { props: { result, expanded: false } })
+    expect(wrapper.get('.segment-times').text()).toContain('Time unavailable')
+    expect(wrapper.findAll('.identity-chip').map(chip => chip.text())).toContain('via BHX')
+    expect(wrapper.text()).not.toContain('Long layover')
+  })
+
+  it('uses elapsed flight durations for a connection across a clock change', () => {
+    const result = structuredClone(connectingOneWayResult)
+    const leg = result.legs[0]
+    const [first, second] = leg.segments
+    // At BHX the clocks go back an hour, so 30 minutes on the clock is a 90-minute wait.
+    leg.departureLocalTime = first.departureLocalTime = '2028-10-29T00:30:00'
+    first.arrivalLocalTime = '2028-10-29T01:30:00'
+    second.departureLocalTime = '2028-10-29T02:00:00'
+    leg.arrivalLocalTime = second.arrivalLocalTime = '2028-10-29T06:00:00'
+
+    const wrapper = mount(SearchResultCard, { props: { result, expanded: false } })
+    expect(wrapper.text()).toContain('via BHX, 1h 30m')
+    expect(wrapper.text()).not.toContain('Short connection')
   })
 
   it('lets return searches choose a one-way result as the outbound leg', async () => {
@@ -266,6 +301,25 @@ describe('SearchResultCard', () => {
     ])
   })
 
+  it.each([false, true])('does not offer an unbookable outbound (bundle only: %s)', (isBundleOnly) => {
+    const fare = { ...directResult.priceOptions[0], bookingLinks: [{ label: 'View fare', url: '' }] }
+    const wrapper = mount(SearchResultCard, {
+      props: { result: { ...directResult, isBundleOnly, priceOptions: [fare] }, expanded: false, allowOutboundSelection: true },
+    })
+    expect(wrapper.find('.outbound-choice-button').exists()).toBe(false)
+    expect(wrapper.find('a').exists()).toBe(false)
+  })
+
+  it.each([directResult, actualReturnResult])('keeps multiple prices from one seller distinct for $id', (result) => {
+    const fare = result.priceOptions[0]
+    const other = { ...fare, id: 'other', totalPrice: { amount: 155, currency: 'EUR' } }
+    const wrapper = mount(SearchResultCard, {
+      props: { result: { ...result, priceOptions: [fare, other] }, expanded: false, compactReturn: result.isRoundTrip },
+    })
+    expect(wrapper.text()).not.toContain('2 sellers')
+    expect(wrapper.text()).toContain('1 more fare')
+  })
+
   it('renders an actual return fare using the round-trip layout', () => {
     const wrapper = mount(SearchResultCard, {
       props: {
@@ -278,6 +332,26 @@ describe('SearchResultCard', () => {
     expect(wrapper.text()).toContain('Outbound')
     expect(wrapper.text()).toContain('Return')
     expect(wrapper.text()).toContain('Single round-trip booking')
+  })
+
+  it('lets the user select an outbound sold only as a bundle without offering a one-way booking', async () => {
+    const result = { ...directResult, isBundleOnly: true, priceOptions: actualReturnResult.priceOptions }
+    const wrapper = mount(SearchResultCard, {
+      props: { result, expanded: false, allowOutboundSelection: true },
+    })
+
+    expect(wrapper.text()).toContain('Round-trip fare · return included')
+    expect(wrapper.text()).toContain('EUR 140.00')
+    expect(wrapper.text()).not.toContain('Outbound only')
+    expect(wrapper.find('a').exists()).toBe(false)
+    expect(wrapper.find('.copy-fare-button').exists()).toBe(false)
+    await wrapper.get('.outbound-choice-button').trigger('click')
+    expect(wrapper.emitted('filterLeg')).toEqual([[{ legId: 'direct-leg-1', legIndex: 0 }]])
+
+    const summary = mount(SelectedOutboundSummary, { props: { result } })
+    expect(summary.text()).toContain('AMS → DUB')
+    expect(summary.text()).not.toContain('EUR')
+    expect(summary.find('a').exists()).toBe(false)
   })
 
   it('renders the selected outbound once in a dedicated summary', async () => {
@@ -294,6 +368,18 @@ describe('SearchResultCard', () => {
     expect(wrapper.emitted('clear')).toHaveLength(1)
   })
 
+  it('flags a change of airport between separate tickets', () => {
+    const [outbound, inbound] = syntheticReturnResult.legs
+    const wrapper = mount(SearchResultCard, {
+      props: {
+        result: { ...syntheticReturnResult, legs: [outbound, { ...inbound, originAirport: 'ORY' }] },
+        expanded: false,
+        compactReturn: true,
+      },
+    })
+    expect(wrapper.text()).toContain('You arrive at CDG and fly back from ORY')
+  })
+
   it('renders selected-outbound return options as compact inbound rows', async () => {
     const wrapper = mount(SearchResultCard, {
       props: {
@@ -307,14 +393,26 @@ describe('SearchResultCard', () => {
     expect(wrapper.find('.compact-return-card').exists()).toBe(true)
     expect(wrapper.text()).toContain('CDG → AMS')
     expect(wrapper.text()).not.toContain('AMS → CDG')
-    expect(wrapper.text()).toContain('Book return')
-    expect(wrapper.text()).not.toContain('Book outbound')
+    const links = wrapper.findAll('.compact-return-links a')
+    expect(links.map((link) => link.attributes('href'))).toEqual([
+      'https://example.com/outbound', 'https://example.com/return',
+    ])
+    expect(links[0].text()).toContain('Book outbound')
+    expect(links[1].text()).toContain('Book return')
     expect(wrapper.text()).toContain('Total trip')
 
     await wrapper.get('.compact-return-actions button').trigger('click')
     expect(wrapper.emitted('filterLeg')).toEqual([
       [{ legId: 'return-return-leg', legIndex: 1 }],
     ])
+
+    await wrapper.setProps({ expanded: true })
+    const otherLinks = wrapper.findAll('.compact-other-fares a')
+    expect(otherLinks.map((link) => link.attributes('href'))).toEqual([
+      'https://example.com/outbound-2', 'https://example.com/return-2',
+    ])
+    expect(otherLinks[0].text()).toContain('Book outbound')
+    expect(otherLinks[1].text()).toContain('Book return')
   })
 
   it('renders synthetic return booking links and emits fare toggle for multi-option results', async () => {

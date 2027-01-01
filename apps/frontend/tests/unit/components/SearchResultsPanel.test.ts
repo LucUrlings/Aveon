@@ -51,7 +51,6 @@ const mountPanel = (overrides: Record<string, unknown> = {}) => mount(SearchResu
     stubs: {
       SearchResultCard: true,
       SelectedOutboundSummary: true,
-      ReturnRankingSelector: true,
     },
   },
 })
@@ -67,8 +66,16 @@ describe('SearchResultsPanel', () => {
   it('warns that outbound prices do not include the return fare', () => {
     const wrapper = mountPanel({ tripType: 'return' })
 
-    expect(wrapper.get('.outbound-price-notice').text()).toContain('Prices shown are for the outbound flight only')
+    expect(wrapper.get('.outbound-price-notice').text()).toContain('outbound flight only unless marked as a round-trip fare')
     expect(wrapper.get('.outbound-price-notice').text()).toContain('total trip price')
+  })
+
+  it('lets the traveler clear a filtered-out return without losing the outbound', async () => {
+    const wrapper = mountPanel({ tripType: 'return', selectedOutboundLegId: 'out', selectedReturnLegId: 'in' })
+    expect(wrapper.get('.active-filter-chip').text()).toBe('Return selected')
+    await wrapper.get('.clear-active-filter').trigger('click')
+    expect(wrapper.emitted('filterLeg')).toEqual([[{ legId: 'in', legIndex: 1 }]])
+    expect(wrapper.emitted('clearLegFilters')).toBeUndefined()
   })
 
   it('emits loadMore from the manual pagination fallback', async () => {
@@ -77,6 +84,57 @@ describe('SearchResultsPanel', () => {
     await wrapper.get('.load-more-button').trigger('click')
 
     expect(wrapper.emitted('loadMore')).toHaveLength(1)
+  })
+
+  it('does not present previous-stage fares or pagination while a refresh is pending or failed', async () => {
+    const wrapper = mountPanel({
+      tripType: 'return',
+      selectedOutboundLegId: 'outbound',
+      isRefreshing: true,
+    })
+
+    expect(wrapper.get('#search-results-title').text()).toBe('Updating results…')
+    expect(wrapper.find('.load-more-sentinel').exists()).toBe(false)
+    expect(wrapper.find('.load-more-button').exists()).toBe(false)
+    expect(wrapper.find('.results-list').exists()).toBe(false)
+    expect(wrapper.find('.return-ranking-summary').exists()).toBe(false)
+    expect(wrapper.find('.return-options-status').exists()).toBe(false)
+
+    await wrapper.setProps({ isRefreshing: false, refreshFailed: true })
+    expect(wrapper.get('#search-results-title').text()).toBe('Could not update results')
+    expect(wrapper.find('.results-list').exists()).toBe(false)
+    expect(wrapper.find('.results-stats').exists()).toBe(false)
+
+    await wrapper.setProps({ refreshFailed: false })
+    expect(wrapper.find('.results-list').exists()).toBe(true)
+    expect(wrapper.find('.load-more-button').exists()).toBe(true)
+  })
+
+  it('keeps sorting available but compares prices only when all matching return fares have loaded', async () => {
+    const wrapper = mountPanel({
+      tripType: 'return',
+      selectedOutboundLegId: 'outbound',
+      results: [{
+        id: 'fare',
+        isRoundTrip: true,
+        totalDurationMinutes: 120,
+        legs: [],
+        priceOptions: [{ totalPrice: { amount: 90, currency: 'EUR' } }],
+      }],
+    })
+    const radio = wrapper.get('[role="radio"]')
+    expect(wrapper.find('.return-ranking-summary').exists()).toBe(false)
+    await wrapper.setProps({
+      response: { ...response, pagination: { ...response.pagination, totalResults: 1, totalPages: 1 } },
+      hasMoreResults: false,
+      isPolling: true,
+    })
+    expect(wrapper.find('.return-ranking-summary').exists()).toBe(false)
+    await wrapper.setProps({ isPolling: false })
+    expect(wrapper.get('.return-ranking-summary').text()).toContain('EUR 90.00')
+    await wrapper.setProps({ isRefreshing: true })
+    expect(wrapper.find('.return-ranking-summary').exists()).toBe(false)
+    expect(wrapper.get('[role="radio"]').element).toBe(radio.element)
   })
 
   it('recreates its scroll observer after polling and page loading finish', async () => {

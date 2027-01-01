@@ -43,7 +43,7 @@ const emit = defineEmits<{
       </span>
     </div>
 
-    <div v-if="result.priceOptions[0]" class="selected-outbound-fare">
+    <div v-if="!result.isBundleOnly && result.priceOptions[0]" class="selected-outbound-fare">
       <div class="selected-outbound-price">
         <span>Outbound only · return not included</span>
         <strong>

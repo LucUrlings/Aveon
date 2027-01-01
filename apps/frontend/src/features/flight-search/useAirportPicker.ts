@@ -1,4 +1,4 @@
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchAirportSuggestions } from './api'
 import type { AirportOption } from './types'
 
@@ -8,7 +8,9 @@ const isAbortError = (error: unknown) =>
 export const useAirportPicker = (initialAirports: AirportOption[]) => {
   const input = ref('')
   const airports = ref<AirportOption[]>([...initialAirports])
-  const suggestions = ref<AirportOption[]>([])
+  const matches = ref<AirportOption[]>([])
+  const suggestions = computed(() => matches.value.filter(airport =>
+    !airports.value.some(selected => selected.code === airport.code)))
   const suggestionsLoading = ref(false)
   const suggestionsError = ref<string | null>(null)
   const hasSearchedSuggestions = ref(false)
@@ -17,15 +19,11 @@ export const useAirportPicker = (initialAirports: AirportOption[]) => {
   let controller: AbortController | null = null
 
   const addAirport = (airport: AirportOption) => {
-    if (airports.value.some((item) => item.code === airport.code)) {
-      input.value = ''
-      suggestions.value = []
-      return
+    if (!airports.value.some((item) => item.code === airport.code)) {
+      airports.value = [...airports.value, airport]
     }
-
-    airports.value = [...airports.value, airport]
     input.value = ''
-    suggestions.value = []
+    matches.value = []
   }
 
   const removeAirport = (code: string) => {
@@ -52,32 +50,29 @@ export const useAirportPicker = (initialAirports: AirportOption[]) => {
       window.clearTimeout(timer)
     }
     controller?.abort()
+    matches.value = []
     suggestionsError.value = null
     hasSearchedSuggestions.value = false
 
     const trimmed = query.trim()
     if (trimmed.length < 2) {
-      suggestions.value = []
       suggestionsLoading.value = false
       return
     }
 
-    suggestions.value = []
     suggestionsLoading.value = true
     controller = new AbortController()
     const activeController = controller
     timer = window.setTimeout(async () => {
       timer = null
       try {
-        const matches = await fetchAirportSuggestions(trimmed, activeController.signal)
+        const results = await fetchAirportSuggestions(trimmed, activeController.signal)
         if (currentRequestId === requestId) {
-          suggestions.value = matches.filter((airport) =>
-            !airports.value.some((item) => item.code === airport.code))
+          matches.value = results
           hasSearchedSuggestions.value = true
         }
       } catch (error) {
         if (currentRequestId === requestId && !isAbortError(error)) {
-          suggestions.value = []
           suggestionsError.value = 'Airport suggestions are unavailable. Try again.'
           hasSearchedSuggestions.value = true
         }
