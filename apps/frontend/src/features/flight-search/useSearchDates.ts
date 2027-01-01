@@ -4,27 +4,7 @@ export type TripType = 'oneWay' | 'return'
 
 const toDateInputValue = (date: Date) => date.toISOString().slice(0, 10)
 
-const addDays = (dateString: string, days: number) => {
-  const date = new Date(`${dateString}T00:00:00Z`)
-  date.setUTCDate(date.getUTCDate() + days)
-  return date.toISOString().slice(0, 10)
-}
-
-const buildDateRange = (start: string | null, end: string | null) => {
-  if (!start || !end) {
-    return []
-  }
-
-  const first = start <= end ? start : end
-  const last = start <= end ? end : start
-  const dates: string[] = []
-  for (let date = first; date <= last; date = addDays(date, 1)) {
-    dates.push(date)
-  }
-  return dates
-}
-
-export const useSearchDates = (onSwitchToOneWay: () => void) => {
+export const useSearchDates = () => {
   const today = new Date()
   const initialDepartureDates = [7, 8, 9].map((daysAhead) => toDateInputValue(new Date(Date.UTC(
     today.getFullYear(),
@@ -39,65 +19,26 @@ export const useSearchDates = (onSwitchToOneWay: () => void) => {
   const returnDateFrom = ref<string | null>(null)
   const returnDateTo = ref<string | null>(null)
   const selectedReturnDates = ref<string[]>([])
+  let defaultReturnDates: string[] | undefined
 
-  watch(departureDateFrom, (value) => {
-    if (departureDateTo.value < value) {
-      departureDateTo.value = value
-      return
-    }
-    const maxAllowedEnd = addDays(value, 9)
-    if (departureDateTo.value > maxAllowedEnd) {
-      departureDateTo.value = maxAllowedEnd
-    }
-  })
-
-  watch(departureDateTo, (value) => {
-    if (departureDateFrom.value > value) {
-      departureDateFrom.value = value
-      return
-    }
-    const minAllowedStart = addDays(value, -9)
-    if (departureDateFrom.value < minAllowedStart) {
-      departureDateFrom.value = minAllowedStart
-    }
-    if (tripType.value === 'return') {
-      const validDates = selectedReturnDates.value.filter((date) => date >= value)
-      selectedReturnDates.value = validDates.length > 0 ? validDates : [value]
-      returnDateFrom.value = selectedReturnDates.value[0]
-      returnDateTo.value = selectedReturnDates.value.at(-1) ?? value
-    }
-  })
-
-  watch(tripType, (value) => {
-    if (value === 'oneWay') {
+  watch([tripType, selectedDepartureDates, returnDateFrom], ([type, departures], [previousType]) => {
+    if (type === 'oneWay') {
+      if (previousType === 'oneWay') return
       returnDateFrom.value = null
       returnDateTo.value = null
       selectedReturnDates.value = []
-      onSwitchToOneWay()
+      defaultReturnDates = undefined
       return
     }
 
-    returnDateFrom.value ??= departureDateTo.value
-    returnDateTo.value ??= returnDateFrom.value
-    if (selectedReturnDates.value.length === 0) {
-      selectedReturnDates.value = buildDateRange(returnDateFrom.value, returnDateTo.value)
-    }
-  })
-
-  watch(returnDateFrom, (value) => {
-    if (!value) return
-    if (value < departureDateTo.value) {
-      returnDateFrom.value = departureDateTo.value
-      return
-    }
-    if (returnDateTo.value && returnDateTo.value < value) {
-      returnDateTo.value = value
-    }
-  })
-
-  watch(returnDateTo, (value) => {
-    if (value && returnDateFrom.value && value < returnDateFrom.value) {
-      returnDateTo.value = returnDateFrom.value
+    // The picker replaces the array on edits. Only move a suggestion the traveler hasn't touched.
+    const lastDeparture = departures.at(-1) ?? ''
+    const invalidDefault = selectedReturnDates.value === defaultReturnDates && lastDeparture > (defaultReturnDates[0] ?? '')
+    if (returnDateFrom.value === null || invalidDefault) {
+      returnDateFrom.value = lastDeparture
+      returnDateTo.value = lastDeparture
+      selectedReturnDates.value = lastDeparture ? [lastDeparture] : []
+      defaultReturnDates = selectedReturnDates.value
     }
   })
 

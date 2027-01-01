@@ -34,15 +34,6 @@ const stopLabel = computed(() => {
 })
 const primaryOption = computed(() => props.result.priceOptions[0])
 const isSyntheticFare = computed(() => isSyntheticReturnFare(props.result))
-const primaryLinks = computed(() => {
-  const links = primaryOption.value?.bookingLinks ?? []
-  if (!isSyntheticFare.value) {
-    return links
-  }
-
-  const returnLinks = links.filter((link) => link.label.toLowerCase().includes('return'))
-  return returnLinks.length > 0 ? returnLinks : links.slice(-1)
-})
 </script>
 
 <template>
@@ -64,6 +55,10 @@ const primaryLinks = computed(() => {
         <span>{{ stopLabel }}</span>
         <span>{{ formatProviderName(primaryOption.provider) }}</span>
       </div>
+      <small v-if="result.legs[0]?.destinationAirport !== returnLeg.originAirport">
+        You arrive at {{ result.legs[0]?.destinationAirport }} and fly back from {{ returnLeg.originAirport }}.
+        Check local times and allow time to change airports.
+      </small>
     </div>
 
     <div class="compact-return-price">
@@ -71,13 +66,13 @@ const primaryLinks = computed(() => {
       <strong>{{ formatPrice(primaryOption.totalPrice.amount, primaryOption.totalPrice.currency) }}</strong>
       <div class="compact-return-links">
         <a
-          v-for="link in primaryLinks"
-          :key="`${primaryOption.id}-${link.url}`"
+          v-for="link in primaryOption.bookingLinks"
+          :key="`${link.label}-${link.url}`"
           :href="link.url"
           target="_blank"
           rel="noreferrer"
         >
-          {{ isSyntheticFare ? 'Book return' : (link.label || 'View fare') }}
+          {{ link.label || 'View fare' }}
           <small v-if="link.price">{{ formatPrice(link.price.amount, link.price.currency) }}</small>
         </a>
       </div>
@@ -99,7 +94,7 @@ const primaryLinks = computed(() => {
         :aria-controls="`seller-options-${result.id}`"
         @click="emit('toggleExpanded', result.id)"
       >
-        {{ expanded ? 'Hide sellers' : `${result.priceOptions.length - 1} more seller${result.priceOptions.length === 2 ? '' : 's'}` }}
+        {{ expanded ? 'Hide other fares' : `${result.priceOptions.length - 1} more fare${result.priceOptions.length === 2 ? '' : 's'}` }}
       </button>
     </div>
 
@@ -108,12 +103,18 @@ const primaryLinks = computed(() => {
         <li v-for="option in result.priceOptions.slice(1)" :key="option.id">
           <span>{{ formatProviderName(option.provider) }}</span>
           <strong>{{ formatPrice(option.totalPrice.amount, option.totalPrice.currency) }}</strong>
-          <a
-            v-if="option.bookingLinks[option.bookingLinks.length - 1]"
-            :href="option.bookingLinks[option.bookingLinks.length - 1]?.url"
-            target="_blank"
-            rel="noreferrer"
-          >View fare</a>
+          <div class="compact-return-links">
+            <a
+              v-for="link in option.bookingLinks"
+              :key="`${link.label}-${link.url}`"
+              :href="link.url"
+              target="_blank"
+              rel="noreferrer"
+            >
+              {{ link.label || 'View fare' }}
+              <small v-if="link.price">{{ formatPrice(link.price.amount, link.price.currency) }}</small>
+            </a>
+          </div>
         </li>
       </ul>
     </Transition>

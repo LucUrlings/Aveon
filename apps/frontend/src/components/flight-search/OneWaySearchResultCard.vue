@@ -24,6 +24,7 @@ const airlineSummary = computed(() => getAirlineSummary(props.result))
 const identityChips = computed(() => getFareIdentityChips(props.result))
 const fareDifferenceBadges = computed(() => getFareDifferenceBadges(props.result))
 const primaryBookingLink = computed(() => getPrimaryBookingLink(props.result))
+const hasOtherFares = computed(() => !props.result.isBundleOnly && props.result.priceOptions.length > 1)
 
 const emit = defineEmits<{
   toggleExpanded: [resultId: string]
@@ -42,7 +43,7 @@ const emit = defineEmits<{
           {{ result.legs[result.legs.length - 1]?.destinationAirport }}
         </p>
       </div>
-      <button class="copy-fare-button" type="button" :title="copyLabel" @click="emit('copyFare')">
+      <button v-if="!result.isBundleOnly" class="copy-fare-button" type="button" :title="copyLabel" @click="emit('copyFare')">
         {{ copyLabel }}
       </button>
     </div>
@@ -101,13 +102,14 @@ const emit = defineEmits<{
           <span>{{ formatDuration(result.totalDurationMinutes) }}</span>
         </div>
         <div class="price-block">
-          <span v-if="showOutboundSelection" class="price-scope-label">Outbound only · return not included</span>
+          <span v-if="result.isBundleOnly" class="price-scope-label">Round-trip fare · return included</span>
+          <span v-else-if="showOutboundSelection" class="price-scope-label">Outbound only · return not included</span>
           <strong>
             {{ result.priceOptions[0].totalPrice.currency }}
             {{ result.priceOptions[0].totalPrice.amount.toFixed(2) }}
           </strong>
           <button
-            v-if="showOutboundSelection && result.legs[0]"
+            v-if="showOutboundSelection && result.legs[0] && primaryBookingLink?.url"
             class="outbound-choice-button"
             :class="{ active: selectedOutboundLegId === result.legs[0].id }"
             type="button"
@@ -116,7 +118,7 @@ const emit = defineEmits<{
             {{ selectedOutboundLegId === result.legs[0].id ? 'Outbound selected' : 'Choose this outbound' }}
           </button>
           <a
-            v-if="primaryBookingLink"
+            v-if="!result.isBundleOnly && primaryBookingLink?.url"
             class="primary-fare-link"
             :href="primaryBookingLink.url"
             target="_blank"
@@ -128,20 +130,20 @@ const emit = defineEmits<{
       </div>
 
       <button
-        v-if="result.priceOptions.length > 1"
+        v-if="hasOtherFares"
         class="expand-button attached-expand"
         type="button"
         :aria-expanded="expanded"
         :aria-controls="`seller-options-${result.id}`"
         @click="emit('toggleExpanded', result.id)"
       >
-        {{ expanded ? 'Hide seller options' : `Show ${result.priceOptions.length - 1} ${result.priceOptions.length - 1 === 1 ? 'seller' : 'sellers'} for same flights` }}
+        {{ expanded ? 'Hide other fares' : `Show ${result.priceOptions.length - 1} more fare${result.priceOptions.length === 2 ? '' : 's'}` }}
       </button>
     </div>
 
     <Transition name="fare-expand">
-      <div v-if="result.priceOptions.length > 1 && expanded" :id="`seller-options-${result.id}`" class="other-fares">
-        <p class="other-fares-title">Sellers for the same flights</p>
+      <div v-if="hasOtherFares && expanded" :id="`seller-options-${result.id}`" class="other-fares">
+        <p class="other-fares-title">Other fares for the same flights</p>
         <ul class="other-fares-list">
           <li
             v-for="option in result.priceOptions.slice(1)"

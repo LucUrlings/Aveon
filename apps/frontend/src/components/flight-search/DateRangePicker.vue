@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, useId, watch } from 'vue'
+import { localDateWithOffset } from '../../features/explore/localDate'
 
 const props = defineProps<{
   maxRangeDays: number
@@ -59,12 +60,17 @@ const toDateString = (date: Date) => {
   return `${year}-${month}-${day}`
 }
 
-const today = new Date()
-const todayDateString = toDateString(new Date(Date.UTC(
-  today.getFullYear(),
-  today.getMonth(),
-  today.getDate(),
-)))
+const today = ref(localDateWithOffset(0))
+const currentMonth = computed(() => today.value.slice(0, 7))
+const refreshToday = () => {
+  today.value = localDateWithOffset(0)
+  if (anchorDate.value && anchorDate.value < today.value) anchorDate.value = null
+}
+
+// A saved date in the past must still be reachable for removal.
+const firstMonth = computed(() => startDate.value && startDate.value < today.value
+  ? startDate.value.slice(0, 7)
+  : currentMonth.value)
 
 const addDays = (value: string, days: number) => {
   const date = parseDate(value)
@@ -112,7 +118,8 @@ const months = computed(() => [
 const selectedYear = computed({
   get: () => displayMonth.value.slice(0, 4),
   set: (value: string) => {
-    displayMonth.value = `${value}-${selectedMonth.value}`
+    const target = `${value}-${selectedMonth.value}`
+    displayMonth.value = target < currentMonth.value ? currentMonth.value : target
   },
 })
 
@@ -124,20 +131,13 @@ const selectedMonth = computed({
 })
 
 const yearOptions = computed(() => {
-  const currentYear = Number(todayDateString.slice(0, 4))
-  return Array.from({ length: 7 }, (_, index) => String(currentYear + index))
+  const currentYear = Number(today.value.slice(0, 4))
+  const years = Array.from({ length: 7 }, (_, index) => String(currentYear + index))
+  return years.includes(selectedYear.value) ? years : [...years, selectedYear.value].sort()
 })
 
-const availableMonthOptions = computed(() => {
-  const currentYear = todayDateString.slice(0, 4)
-  const currentMonth = todayDateString.slice(5, 7)
-
-  if (selectedYear.value !== currentYear) {
-    return monthOptions
-  }
-
-  return monthOptions.filter((month) => month.value >= currentMonth)
-})
+const availableMonthOptions = computed(() => monthOptions.filter(month =>
+  month.value === selectedMonth.value || `${selectedYear.value}-${month.value}` >= currentMonth.value))
 
 const formattedRange = computed(() => {
   if (selectedDates.value.length === 0) {
@@ -149,8 +149,6 @@ const formattedRange = computed(() => {
     .join(', ')
 })
 
-const normalizeDates = (dates: string[]) => [...new Set(dates)].sort((left, right) => left.localeCompare(right))
-
 const buildSelectedDates = (start: string, end: string) => {
   if (!start || !end) {
     return []
@@ -160,89 +158,26 @@ const buildSelectedDates = (start: string, end: string) => {
   const last = start <= end ? end : start
   const dates: string[] = []
 
-  for (let dateValue = first; dateValue <= last; dateValue = addDays(dateValue, 1)) {
+  for (let dateValue = first; dateValue <= last && dates.length < props.maxRangeDays; dateValue = addDays(dateValue, 1)) {
     dates.push(dateValue)
   }
 
-  return normalizeDates(dates)
+  return dates
 }
-
-const isWithinSelectedRange = (dateValue: string) =>
-  selectionMode.value === 'range' &&
-  dateValue >= startDate.value &&
-  dateValue <= endDate.value
-
-const isRangeStart = (dateValue: string) =>
-  selectionMode.value === 'range' && dateValue === startDate.value
-
-const isRangeEnd = (dateValue: string) =>
-  selectionMode.value === 'range' && dateValue === endDate.value
 
 const isSelectedDate = (dateValue: string) => selectedDates.value.includes(dateValue)
 
 const isDisabledDate = (dateValue: string) => {
-  if (dateValue < todayDateString) {
-    return true
-  }
-
   if (selectionMode.value === 'specific') {
-    return selectedDates.value.length >= props.maxRangeDays && !isSelectedDate(dateValue)
+    return !isSelectedDate(dateValue) && (dateValue < today.value || selectedDates.value.length >= props.maxRangeDays)
   }
 
-  if (!anchorDate.value) {
-    return false
-  }
+  if (dateValue < today.value) return true
+  if (!anchorDate.value) return false
 
   const earliest = addDays(anchorDate.value, -(props.maxRangeDays - 1))
   const latest = addDays(anchorDate.value, props.maxRangeDays - 1)
   return dateValue < earliest || dateValue > latest
-}
-
-const syncBoundsFromSelectedDates = (dates: string[]) => {
-  if (dates.length === 0) {
-    return
-  }
-
-  startDate.value = dates[0]
-  endDate.value = dates[dates.length - 1]
-}
-
-const toggleSpecificDate = (dateValue: string) => {
-  const nextDates = isSelectedDate(dateValue)
-    ? selectedDates.value.filter((value) => value !== dateValue)
-    : normalizeDates([...selectedDates.value, dateValue])
-
-  selectedDates.value = nextDates
-  syncBoundsFromSelectedDates(nextDates)
-}
-
-const selectDate = (dateValue: string) => {
-  if (isDisabledDate(dateValue)) {
-    return
-  }
-
-  if (selectionMode.value === 'specific') {
-    toggleSpecificDate(dateValue)
-    return
-  }
-
-  if (!anchorDate.value) {
-    startDate.value = dateValue
-    endDate.value = dateValue
-    anchorDate.value = dateValue
-    return
-  }
-
-  if (dateValue < anchorDate.value) {
-    startDate.value = dateValue
-    endDate.value = anchorDate.value
-  } else {
-    startDate.value = anchorDate.value
-    endDate.value = dateValue
-  }
-
-  anchorDate.value = null
-  isOpen.value = false
 }
 
 const closePicker = () => {
@@ -251,12 +186,32 @@ const closePicker = () => {
 }
 
 const togglePicker = () => {
-  const focalDate = selectedDates.value[0] ?? startDate.value
-  displayMonth.value = focalDate.slice(0, 7)
-  isOpen.value = !isOpen.value
+  if (isOpen.value) return closePicker()
+  refreshToday()
+  displayMonth.value = (selectedDates.value[0] || startDate.value || today.value).slice(0, 7)
+  isOpen.value = true
+}
 
-  if (!isOpen.value) {
-    anchorDate.value = null
+let lastPickerEdit: string[] | undefined
+const setPickedDates = (dates: string[]) => {
+  lastPickerEdit = dates
+  selectedDates.value = dates
+}
+
+const selectDate = (dateValue: string) => {
+  refreshToday()
+  if (isDisabledDate(dateValue)) return
+
+  if (selectionMode.value === 'specific') {
+    setPickedDates(isSelectedDate(dateValue)
+      ? selectedDates.value.filter(date => date !== dateValue)
+      : [...selectedDates.value, dateValue].sort())
+  } else if (anchorDate.value) {
+    setPickedDates(buildSelectedDates(anchorDate.value, dateValue))
+    closePicker()
+  } else {
+    anchorDate.value = dateValue
+    setPickedDates([dateValue])
   }
 }
 
@@ -269,11 +224,14 @@ const formatDateForScreenReader = (dateValue: string) => new Intl.DateTimeFormat
 }).format(new Date(`${dateValue}T00:00:00Z`))
 
 const setSelectionMode = (mode: SelectionMode) => {
+  refreshToday()
   selectionMode.value = mode
   anchorDate.value = null
 
   if (mode === 'range') {
-    selectedDates.value = buildSelectedDates(startDate.value, endDate.value)
+    const start = startDate.value < today.value ? today.value : startDate.value
+    setPickedDates(endDate.value < start ? [] : buildSelectedDates(start, endDate.value))
+    if (displayMonth.value < currentMonth.value) displayMonth.value = currentMonth.value
   }
 }
 
@@ -287,34 +245,25 @@ const dismissOutside = (event: Event) => {
   }
 }
 
-watch(
-  startDate,
-  (value) => {
-    if (!displayMonth.value) {
-      displayMonth.value = (value < todayDateString ? todayDateString : value).slice(0, 7)
-    }
-  },
-  { immediate: true },
-)
-
-watch(
-  [startDate, endDate],
-  ([start, end]) => {
-    if (selectionMode.value === 'range') {
-      selectedDates.value = buildSelectedDates(start, end)
-    }
-  },
-  { immediate: true },
-)
-
+// Explicit dates are authoritative when restoring a link or reopening the editor.
+if (!selectedDates.value.length && startDate.value && endDate.value) {
+  selectedDates.value = buildSelectedDates(startDate.value, endDate.value)
+}
 watch(
   selectedDates,
   (dates) => {
-    if (dates.length > 0) {
-      syncBoundsFromSelectedDates(normalizeDates(dates))
+    // Keep the month in view during edits across months, but follow restored dates on Back.
+    if (isOpen.value && toRaw(dates) !== lastPickerEdit) {
+      anchorDate.value = null
+      displayMonth.value = (dates[0] ?? today.value).slice(0, 7)
     }
+    if (dates.some((date, index) => index > 0 && date !== addDays(dates[index - 1], 1))) {
+      selectionMode.value = 'specific'
+    }
+    startDate.value = dates[0] ?? ''
+    endDate.value = dates.at(-1) ?? ''
   },
-  { deep: true },
+  { immediate: true },
 )
 
 watch(isOpen, async (open) => {
@@ -400,7 +349,7 @@ onBeforeUnmount(() => {
               </select>
             </div>
             <div class="calendar-nav-group">
-              <button type="button" class="calendar-nav" aria-label="Previous month" @click="moveMonth(-1)">Prev</button>
+              <button type="button" class="calendar-nav" aria-label="Previous month" :disabled="displayMonth <= firstMonth" @click="moveMonth(-1)">Prev</button>
               <button type="button" class="calendar-nav" aria-label="Next month" @click="moveMonth(1)">Next</button>
             </div>
           </div>
@@ -420,9 +369,9 @@ onBeforeUnmount(() => {
                   type="button"
                   class="calendar-day"
                   :class="{
-                    selected: isWithinSelectedRange(cell.date) || (selectionMode === 'specific' && isSelectedDate(cell.date)),
-                    'range-start': isRangeStart(cell.date),
-                    'range-end': isRangeEnd(cell.date),
+                    selected: isSelectedDate(cell.date),
+                    'range-start': selectionMode === 'range' && startDate === cell.date,
+                    'range-end': selectionMode === 'range' && endDate === cell.date,
                     anchor: selectionMode === 'range' && anchorDate === cell.date,
                     disabled: isDisabledDate(cell.date),
                   }"

@@ -3,14 +3,25 @@ import type { LocationQueryValue } from 'vue-router'
 export const getQueryString = (value: LocationQueryValue | LocationQueryValue[] | undefined) =>
   Array.isArray(value) ? value[0] ?? null : value ?? null
 
+export const uniqueIgnoreCase = (values: string[]) =>
+  [...new Map(values.map(value => [value.toLowerCase(), value])).values()]
+
+// Escape commas inside names before the router or URLSearchParams encodes the whole list.
+export const serializeStringListParam = (values: string[]) =>
+  values.map(value => value.replaceAll('%', '%25').replaceAll(',', '%2C')).join(',')
+
 export const parseStringListParam = (value: string | null) =>
-  (value ?? '').split(',').map((item) => item.trim()).filter(Boolean)
+  uniqueIgnoreCase((value ?? '').split(',')
+    .map(item => item.trim().replaceAll('%2C', ',').replaceAll('%25', '%')).filter(Boolean))
 
 export const parseCodeListParam = (value: string | null) =>
   parseStringListParam(value).map((item) => item.toUpperCase())
 
 export const parseDateListParam = (value: string | null) =>
-  parseStringListParam(value).sort((left, right) => left.localeCompare(right))
+  parseStringListParam(value).filter(date => {
+    const parsed = new Date(date)
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date
+  }).sort()
 
 export const parseNumberParam = (value: string | null, fallback: number) => {
   const parsed = value === null || value.trim() === '' ? Number.NaN : Number(value)
@@ -25,7 +36,9 @@ export const parseRangeParam = (value: string | null, fallback: [number, number]
   const [startRaw, endRaw] = value.split('-', 2)
   const start = Number(startRaw)
   const end = Number(endRaw)
-  return Number.isFinite(start) && Number.isFinite(end) ? [Math.min(start, end), Math.max(start, end)] : fallback
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return fallback
+  const clampMinute = (minutes: number) => Math.max(0, Math.min(1439, minutes))
+  return [clampMinute(Math.min(start, end)), clampMinute(Math.max(start, end))]
 }
 
 export const buildSearchRequestKey = (
@@ -48,7 +61,7 @@ export const buildSearchRequestKey = (
 
 export const setListParam = (params: Record<string, string>, key: string, values: string[]) => {
   const cleanedValues = values.map((value) => value.trim()).filter(Boolean)
-  if (cleanedValues.length > 0) params[key] = cleanedValues.join(',')
+  if (cleanedValues.length > 0) params[key] = serializeStringListParam(cleanedValues)
 }
 
 export const setBooleanParam = (params: Record<string, string>, key: string, value: boolean, fallback: boolean) => {

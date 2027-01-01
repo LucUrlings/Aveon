@@ -8,6 +8,14 @@ afterEach(() => {
 })
 
 describe('flight search api', () => {
+  it('uses exact airport codes when restoring a saved search', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ airports: [] }) })
+    const { fetchAirportSuggestions } = await import('../../../src/features/flight-search/api')
+    const { signal } = new AbortController()
+    await fetchAirportSuggestions('DUB', signal, true)
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/airports?query=DUB&exact=true', { signal })
+  })
+
   it('normalizes airport suggestions and missing search fields', async () => {
     fetchMock
       .mockResolvedValueOnce({
@@ -25,11 +33,16 @@ describe('flight search api', () => {
           status: 'completed',
           totalCombinations: 2,
           completedCombinations: 2,
-          failedCombinations: 0,
+          failedCombinations: 1,
+          failedOutboundCombinations: 0,
+          failedReturnCombinations: 0,
+          failedRoundTripCombinations: 1,
+          isTruncated: true,
           response: {
             results: [
               {
                 id: 'result-1',
+                isBundleOnly: true,
                 legs: [
                   {
                     id: 'leg-1',
@@ -101,6 +114,14 @@ describe('flight search api', () => {
       { code: 'DUB', name: null, displayLabel: 'Dublin Airport' },
     ])
     expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/airports?query=dub')
+    expect(session).toMatchObject({
+      failedCombinations: 1,
+      failedOutboundCombinations: 0,
+      failedReturnCombinations: 0,
+      failedRoundTripCombinations: 1,
+      isTruncated: true,
+    })
+    expect(session.response.results[0].isBundleOnly).toBe(true)
     expect(session.response.results[0].legs[0].segments[0]).toEqual({
       marketingCarrierName: 'Unknown airline',
       marketingCarrierCode: '',
@@ -136,6 +157,35 @@ describe('flight search api', () => {
     const { getSearchSession } = await import('../../../src/features/flight-search/api')
 
     await expect(getSearchSession('search-1', { direct: true, providers: ['FlightApi:KLM'] })).rejects.toThrow('Bad request from backend')
+  })
+
+  it('keeps session HTTP status and retry delay separate from the displayed message', async () => {
+    fetchMock.mockResolvedValue(new Response('Please wait', {
+      status: 429,
+      headers: { 'Retry-After': '4' },
+    }))
+    const { getSearchSession } = await import('../../../src/features/flight-search/api')
+
+    await expect(getSearchSession('search-1')).rejects.toMatchObject({
+      message: 'Please wait',
+      status: 429,
+      retryAfterMs: 4000,
+    })
+  })
+
+  it('respects session retry headers even if the error body fails to download', async () => {
+    const body = new ReadableStream({ start(controller) { controller.error(new TypeError('Connection closed')) } })
+    fetchMock.mockResolvedValue(new Response(body, {
+      status: 429,
+      headers: { 'Retry-After': '30' },
+    }))
+    const { getSearchSession } = await import('../../../src/features/flight-search/api')
+
+    await expect(getSearchSession('search-1')).rejects.toMatchObject({
+      message: 'HTTP 429',
+      status: 429,
+      retryAfterMs: 30000,
+    })
   })
 
   it('uses the browser market and locale for Skyscanner transport deeplinks only', async () => {
@@ -226,10 +276,13 @@ describe('flight search api', () => {
       oneStop: false,
       exactStops: 3,
       providers: ['FlightApi:KLM'],
+      airlines: ['Test Air, Ltd.', 'KLM'],
       departureTime: [0, 720],
       returnDepartureTime: [900, 1200],
       returnArrivalTime: [960, 1260],
       outboundLegId: 'out-1',
+      outboundPriceOptionId: 'out-1:fare+2',
+      ranking: 'fastest',
       returnLegId: 'ret-1',
       page: 2,
       pageSize: 100,
@@ -245,13 +298,30 @@ describe('flight search api', () => {
     expect(requestUrl.searchParams.get('oneStop')).toBe('false')
     expect(requestUrl.searchParams.get('exactStops')).toBe('3')
     expect(requestUrl.searchParams.get('providers')).toBe('FlightApi:KLM')
+    expect(requestUrl.searchParams.get('airlines')).toBe('Test Air%2C Ltd.,KLM')
     expect(requestUrl.searchParams.get('departureTime')).toBe('0-720')
     expect(requestUrl.searchParams.get('returnDepartureTime')).toBe('900-1200')
     expect(requestUrl.searchParams.get('returnArrivalTime')).toBe('960-1260')
     expect(requestUrl.searchParams.get('outboundLegId')).toBe('out-1')
+    expect(requestUrl.searchParams.get('outboundPriceOptionId')).toBe('out-1:fare+2')
+    expect(requestUrl.searchParams.get('ranking')).toBe('fastest')
     expect(requestUrl.searchParams.get('returnLegId')).toBe('ret-1')
     expect(requestUrl.searchParams.get('page')).toBe('2')
     expect(requestUrl.searchParams.get('pageSize')).toBe('100')
+  })
+
+  it('keeps the selected leg without inventing an outbound price for a bundled fare', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        selectedOutbound: { isBundleOnly: true, legs: [{ id: 'out' }], priceOptions: [] },
+        response: { results: [] },
+      }),
+    })
+    const { getSearchSession } = await import('../../../src/features/flight-search/api')
+    const session = await getSearchSession('search-1', { outboundLegId: 'out' })
+    expect(session.selectedOutbound?.legs[0].id).toBe('out')
+    expect(session.selectedOutbound?.priceOptions).toEqual([])
   })
 
   it('drops provider options without a real total price instead of displaying a fabricated free fare', async () => {

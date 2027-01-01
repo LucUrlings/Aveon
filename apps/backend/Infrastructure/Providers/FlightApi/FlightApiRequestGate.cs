@@ -12,6 +12,7 @@ public sealed class FlightApiRequestGate : IFlightApiRequestGate, IDisposable
     private static readonly Counter<long> ThrottledResponses = Meter.CreateCounter<long>("flightapi.throttled_responses");
 
     private readonly SemaphoreSlim _gate;
+    private long _resumeAtMilliseconds;
     private int _activeRequests;
     private int _queuedRequests;
 
@@ -36,7 +37,15 @@ public sealed class FlightApiRequestGate : IFlightApiRequestGate, IDisposable
         Interlocked.Increment(ref _queuedRequests);
         try
         {
-            await _gate.WaitAsync(cancellationToken);
+            while (true)
+            {
+                await _gate.WaitAsync(cancellationToken);
+                // Recheck after queuing, since another request may have received a 429.
+                var remaining = Volatile.Read(ref _resumeAtMilliseconds) - Environment.TickCount64;
+                if (remaining <= 0) break;
+                _gate.Release();
+                await Task.Delay(TimeSpan.FromMilliseconds(remaining), cancellationToken);
+            }
         }
         finally
         {
@@ -51,7 +60,15 @@ public sealed class FlightApiRequestGate : IFlightApiRequestGate, IDisposable
 
     public void RecordLiveCall() => LiveCalls.Add(1);
 
-    public void RecordThrottledResponse() => ThrottledResponses.Add(1);
+    public void RecordThrottledResponse(TimeSpan retryDelay)
+    {
+        var resume = Environment.TickCount64 + (long)Math.Ceiling(retryDelay.TotalMilliseconds);
+        lock (_gate)
+        {
+            Volatile.Write(ref _resumeAtMilliseconds, Math.Max(_resumeAtMilliseconds, resume));
+        }
+        ThrottledResponses.Add(1);
+    }
 
     public void Dispose() => _gate.Dispose();
 

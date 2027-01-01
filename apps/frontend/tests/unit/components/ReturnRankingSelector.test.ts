@@ -34,6 +34,16 @@ const makeResult = (id: string, price: number, durationMinutes: number): SearchR
 })
 
 describe('ReturnRankingSelector', () => {
+  it('omits the fastest preview if no return has a known duration', () => {
+    const wrapper = mount(ReturnRankingSelector, {
+      props: { results: [makeResult('unknown', 180, 0)], selectedRanking: 'fastest' },
+    })
+    const [, cheapest, fastest] = wrapper.findAll('[role="radio"]')
+    expect(cheapest.text()).toContain('EUR 180.00')
+    expect(cheapest.text()).toContain('Duration unavailable')
+    expect(fastest.find('.return-ranking-summary').exists()).toBe(false)
+  })
+
   it('compares ranking choices with fare and duration, then emits the choice', async () => {
     const wrapper = mount(ReturnRankingSelector, {
       props: {

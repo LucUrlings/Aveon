@@ -1,19 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import FlightSearchBar from './flight-search/FlightSearchBar.vue'
 import SearchFilters from './flight-search/SearchFilters.vue'
 import SearchProgress from './flight-search/SearchProgress.vue'
 import SearchResultsPanel from './flight-search/SearchResultsPanel.vue'
-import { rankReturnOptions, returnRankingOptions, type ReturnRanking } from '../features/flight-search/returnRanking'
+import { returnRankingOptions, type ReturnRanking } from '../features/flight-search/returnRanking'
 import { useAirportPicker } from '../features/flight-search/useAirportPicker'
 import { useSearchDates } from '../features/flight-search/useSearchDates'
 import { useSearchFilters } from '../features/flight-search/useSearchFilters'
 import { useSearchRouteState } from '../features/flight-search/useSearchRouteState'
 import { useSearchSession } from '../features/flight-search/useSearchSession'
-import { buildSearchRequestKey, getExplicitSelection } from '../features/flight-search/searchRoute'
+import { buildSearchRequestKey, getExplicitSelection, uniqueIgnoreCase } from '../features/flight-search/searchRoute'
 import {
   cabinOptions,
   type AirportOption,
+  type SearchFilterOptionCount,
   type SearchRequest,
   type SearchResult,
   type SearchResultsQuery,
@@ -48,6 +49,7 @@ const destinationHasSearchedSuggestions = destinationPicker.hasSearchedSuggestio
 const expandedResultIds = ref<string[]>([])
 const isSearchCollapsed = ref(false)
 
+const searchFilters = useSearchFilters()
 const {
   includeDirectFlights,
   includeOneStopFlights,
@@ -61,20 +63,16 @@ const {
   arrivalTimeRange,
   returnDepartureTimeRange,
   returnArrivalTimeRange,
-} = useSearchFilters()
+} = searchFilters
 const selectedOutboundLegId = ref<string | null>(null)
+const outboundPriceOptionId = ref<string | null>(null)
 const selectedOutboundResult = ref<SearchResult | null>(null)
 const selectedReturnLegId = ref<string | null>(null)
 const returnRanking = ref<ReturnRanking>('best')
-const automaticExactStops = ref<number | null>(null)
-const searchDates = useSearchDates(() => {
-  returnDepartureTimeRange.value = [0, 1439]
-  returnArrivalTimeRange.value = [0, 1439]
-  selectedOutboundLegId.value = null
-  selectedOutboundResult.value = null
-  selectedReturnLegId.value = null
-  returnRanking.value = 'best'
-})
+const resultTripType = ref<'oneWay' | 'return'>('oneWay')
+const compactSearchSummary = ref('')
+const resultRoute = ref('')
+const searchDates = useSearchDates()
 const {
   tripType,
   departureDateFrom,
@@ -84,9 +82,22 @@ const {
   returnDateTo,
   selectedReturnDates,
 } = searchDates
-let hasMounted = false
-let shouldInitializeResultStageFilters = false
-let hasSelectedBestAvailableStops = false
+// Start with direct flights. A manual stop selection turns off automatic changes.
+const automaticStops = ref<number | null>(0)
+const automaticExactStops = computed(() => automaticStops.value && automaticStops.value >= 2 ? automaticStops.value : null)
+
+const validationError = computed(() => {
+  if (originInput.value.trim() || destinationInput.value.trim()) {
+    return 'Select an airport from the suggestions or clear the text before searching.'
+  }
+  if (!selectedDepartureDates.value.length) return 'Select at least one departure date.'
+  if (tripType.value === 'return' && !selectedDepartureDates.value.some(departure =>
+    selectedReturnDates.value.some(date => date >= departure))) {
+    return 'Select at least one return date on or after a departure date.'
+  }
+  if (!searchCombinationCount.value) return 'Select different origin and destination airports.'
+  return null
+})
 
 const sessionState = useSearchSession({
   buildQuery: () => buildSearchResultsQuery(),
@@ -99,26 +110,22 @@ const sessionState = useSearchSession({
     cabinClass: cabinClass.value,
   }),
   getSearchKey: () => getCurrentSearchRequestKey(),
-  validateRequest: () => tripType.value === 'return' && !selectedDepartureDates.value.some((departureDate) =>
-    selectedReturnDates.value.some((returnDate) => returnDate >= departureDate))
-    ? 'Select at least one return date on or after a departure date.'
-    : null,
-  isReady: () => hasMounted,
+  validateRequest: () => validationError.value,
   onSearchReset: () => {
     expandedResultIds.value = []
-    selectedOutboundLegId.value = null
+    resultTripType.value = tripType.value
+    compactSearchSummary.value = draftSummary.value
+    resultRoute.value = `${uniqueAirportCodes(originAirports.value).join(', ')} to ${uniqueAirportCodes(destinationAirports.value).join(', ')}`
+    isSearchCollapsed.value = false
     selectedOutboundResult.value = null
-    selectedReturnLegId.value = null
-    returnRanking.value = 'best'
-    automaticExactStops.value = null
-    hasSelectedBestAvailableStops = false
   },
   onSearchAccepted: () => {
-    isSearchCollapsed.value = true
+    isSearchCollapsed.value = draftMatchesSearch.value
   },
 })
 const {
   loading,
+  formError,
   error,
   response,
   searchSession,
@@ -126,6 +133,12 @@ const {
   currentPage,
   isLoadingMore,
   isPolling,
+  isRefreshing,
+  refreshFailed,
+  canRetry,
+  canRetryPage,
+  retry,
+  isExpired,
   hasMoreResults,
   lastExecutedSearchKey,
   search: searchFlights,
@@ -137,7 +150,7 @@ const {
 const getCurrentSearchRequestKey = () => {
   const origins = uniqueAirportCodes(originAirports.value)
   const destinations = uniqueAirportCodes(destinationAirports.value)
-  const dates = [...selectedDepartureDates.value].sort((left, right) => left.localeCompare(right))
+  const dates = selectedDepartureDates.value
 
   if (origins.length === 0 || destinations.length === 0 || dates.length === 0) {
     return null
@@ -154,92 +167,49 @@ const getCurrentSearchRequestKey = () => {
   )
 }
 
-const providerFilters = computed(() => {
-  if (!response.value) {
-    return []
-  }
+const draftMatchesSearch = computed(() =>
+  !originInput.value.trim() && !destinationInput.value.trim() && lastExecutedSearchKey.value === getCurrentSearchRequestKey())
 
-  return response.value.filters.providers.map((option: { value: string }) => option.value)
-})
+// Keep filters usable during refreshes, but only for the leg they describe.
+const filterOutboundLegId = ref<string | null>(null)
+const filters = computed(() => filterOutboundLegId.value === selectedOutboundLegId.value ? response.value?.filters : undefined)
+// Keep saved values last so their checkbox stays checked even if the provider changes case.
+const filterChoices = (options: SearchFilterOptionCount[] = [], selected: string[]) =>
+  uniqueIgnoreCase([...options.map(option => option.value), ...selected])
+const providerFilters = computed(() => filterChoices(filters.value?.providers, selectedProviders.value))
+const airlineFilters = computed(() => filterChoices(filters.value?.airlines, selectedAirlines.value))
+const departureAirportFilters = computed(() => filterChoices(filters.value?.departureAirports, selectedDepartureAirports.value))
+const arrivalAirportFilters = computed(() => filterChoices(filters.value?.arrivalAirports, selectedArrivalAirports.value))
+const availableMaxDurationMinutes = computed(() => filters.value?.durationMinutes.max ?? 0)
 
-const airlineFilters = computed(() => {
-  if (!response.value) {
-    return []
-  }
-
-  return response.value.filters.airlines.map((option: { value: string }) => option.value)
-})
-
-const departureAirportFilters = computed(() => {
-  if (!response.value) {
-    return []
-  }
-
-  return response.value.filters.departureAirports.map((option: { value: string }) => option.value)
-})
-
-const arrivalAirportFilters = computed(() => {
-  if (!response.value) {
-    return []
-  }
-
-  return response.value.filters.arrivalAirports.map((option: { value: string }) => option.value)
-})
-
-const availableMaxDurationMinutes = computed(() => {
-  if (!response.value) {
-    return 0
-  }
-
-  return response.value.filters.durationMinutes.max
-})
-
-const { hasHydratedFiltersFromUrl, initialize: initializeRouteState, consumePrefill } = useSearchRouteState({
+const { initialize: initializeRouteState, isPendingLinkedSearch } = useSearchRouteState({
   originAirports,
   destinationAirports,
-  selectedDepartureDates,
-  departureDateFrom,
-  departureDateTo,
-  tripType,
-  selectedReturnDates,
-  returnDateFrom,
-  returnDateTo,
+  ...searchDates,
+  ...searchFilters,
   adults,
   cabinClass,
-  includeDirectFlights,
-  includeOneStopFlights,
-  includeTwoPlusStopFlights,
-  selectedProviders,
-  selectedAirlines,
-  selectedDepartureAirports,
-  selectedArrivalAirports,
-  maxDurationMinutes,
-  departureTimeRange,
-  arrivalTimeRange,
-  returnDepartureTimeRange,
-  returnArrivalTimeRange,
   selectedOutboundLegId,
   selectedReturnLegId,
-  response,
-  providerFilters,
-  airlineFilters,
-  departureAirportFilters,
-  arrivalAirportFilters,
-  availableMaxDurationMinutes,
+  outboundPriceOptionId,
+  returnRanking,
+  searchId: computed(() => searchSession.value?.searchId),
+  currentKey: getCurrentSearchRequestKey,
+  automaticStops,
   lastExecutedSearchKey,
   search: searchFlights,
-  onReady: () => {
-    hasMounted = true
+  onRouteApplied: (isDraft, fareChanged) => {
+    // Text left in an airport picker belongs to the previous draft.
+    originInput.value = ''
+    destinationInput.value = ''
+    if (isDraft) sessionState.resetSession()
+    else if (fareChanged) {
+      // Back can restore a different seller for the same flight.
+      selectedOutboundResult.value = null
+      if (searchSession.value) searchSession.value.selectedOutbound = null
+    }
   },
 })
-const submitSearch = () => {
-  consumePrefill()
-  return searchFlights()
-}
-
-const filteredResults = computed(() => selectedOutboundLegId.value
-  ? rankReturnOptions(loadedResults.value, returnRanking.value)
-  : loadedResults.value)
 const returnRankingLabel = computed(() => returnRankingOptions.find(
   (option) => option.value === returnRanking.value,
 )?.label ?? 'Recommended')
@@ -248,35 +218,14 @@ const selectedOutboundSummaryResult = computed<SearchResult | null>(() => {
     return null
   }
 
-  if (selectedOutboundResult.value?.legs[0]?.id === selectedOutboundLegId.value) {
-    return selectedOutboundResult.value
-  }
-
-  const matchingResult = filteredResults.value.find(
-    (result) => result.legs[0]?.id === selectedOutboundLegId.value,
-  )
-  const outboundLeg = matchingResult?.legs[0]
-  if (!matchingResult || !outboundLeg) {
-    return null
-  }
-
-  return {
-    ...matchingResult,
-    isRoundTrip: false,
-    legs: [outboundLeg],
-    totalDurationMinutes: outboundLeg.durationMinutes,
-    priceOptions: [],
-  }
+  const session = searchSession.value
+  const outbound = session?.selectedOutbound ?? (session?.errorMessage ? null : selectedOutboundResult.value)
+  return outbound?.legs[0]?.id === selectedOutboundLegId.value ? outbound : null
 })
 const paginationSummary = computed(() => {
-  if (!response.value || response.value.pagination.totalResults === 0 || filteredResults.value.length === 0) {
-    return 'No results'
-  }
-
-  const totalResults = response.value.pagination.totalResults
-  const end = filteredResults.value.length
-
-  return `Showing ${end} of ${totalResults}`
+  const total = response.value?.pagination.totalResults
+  const count = loadedResults.value.length
+  return total && count ? `Showing ${count} of ${total}` : 'No results'
 })
 
 const loadedStopCounts = computed(() => {
@@ -286,8 +235,8 @@ const loadedStopCounts = computed(() => {
     twoPlusStop: 0,
   }
 
-  for (const result of filteredResults.value) {
-    const filterLegIndex = selectedOutboundLegId.value ? 1 : 0
+  const filterLegIndex = selectedOutboundLegId.value ? 1 : 0
+  for (const result of loadedResults.value) {
     const stops = Math.max((result.legs[filterLegIndex]?.segments.length ?? 1) - 1, 0)
 
     if (stops <= 0) {
@@ -303,7 +252,7 @@ const loadedStopCounts = computed(() => {
 })
 
 const displayedStopCounts = computed(() => {
-  const stops = response.value?.filters.stops ?? { direct: 0, oneStop: 0, twoPlusStop: 0 }
+  const stops = filters.value?.stops ?? { direct: 0, oneStop: 0, twoPlusStop: 0 }
   return {
     ...stops,
     twoPlusStop: automaticExactStops.value !== null
@@ -312,7 +261,7 @@ const displayedStopCounts = computed(() => {
   }
 })
 
-const compactSearchSummary = computed(() => {
+const draftSummary = computed(() => {
   const origins = originAirports.value.map((airport) => airport.name ? `${airport.name} (${airport.code})` : airport.code).join(', ')
   const destinations = destinationAirports.value.map((airport) => airport.name ? `${airport.name} (${airport.code})` : airport.code).join(', ')
   const dateSummary = selectedDepartureDates.value.join(', ')
@@ -326,11 +275,12 @@ const uniqueAirportCodes = (airports: AirportOption[]) =>
   [...new Set(airports.map((airport) => airport.code.trim().toUpperCase()).filter(Boolean))]
 
 const pageTitle = computed(() => {
-  const origins = uniqueAirportCodes(originAirports.value).join(', ')
-  const destinations = uniqueAirportCodes(destinationAirports.value).join(', ')
-  const routeSummary = origins && destinations ? `${origins} to ${destinations}` : ''
+  const routeSummary = resultRoute.value
 
-  if (isPolling.value && routeSummary) {
+  if (isExpired.value) return `Aveon · Search expired · ${routeSummary}`
+  if (refreshFailed.value) return `Aveon · Could not update results for ${routeSummary}`
+
+  if ((isPolling.value || isRefreshing.value) && routeSummary) {
     return `Aveon · Searching ${routeSummary}`
   }
 
@@ -365,52 +315,24 @@ const searchCombinationCount = computed(() => {
   ), 0)
 
   return routeCombinationCount * (
-    departureDateCount +
-    returnDates.length +
+    departureDates.filter(date => returnDates.some(other => other >= date)).length +
+    returnDates.filter(date => departureDates.some(other => other <= date)).length +
     validRoundTripPairCount
   )
 })
 
-const arraysEqual = (left: string[], right: string[]) =>
-  left.length === right.length && left.every((value, index) => value === right[index])
+// Empty selections mean "all", including options that arrive on a later poll.
+const selectionModel = (selected: Ref<string[]>, available: Readonly<Ref<string[]>>) => computed({
+  get: () => selected.value.length ? selected.value : [...available.value],
+  set: (items: string[]) => { selected.value = getExplicitSelection(items, available.value) },
+})
+const visibleProviders = selectionModel(selectedProviders, providerFilters)
+const visibleAirlines = selectionModel(selectedAirlines, airlineFilters)
+const visibleDepartures = selectionModel(selectedDepartureAirports, departureAirportFilters)
+const visibleArrivals = selectionModel(selectedArrivalAirports, arrivalAirportFilters)
 
-const syncSelectedFiltersToAvailable = (
-  selectedItems: typeof selectedProviders | typeof selectedAirlines | typeof selectedDepartureAirports | typeof selectedArrivalAirports,
-  availableItems: string[],
-  previousAvailableItems: string[],
-  shouldReset: boolean,
-) => {
-  const hadAllAvailableSelected =
-    previousAvailableItems.length === 0
-      ? selectedItems.value.length === 0
-      : previousAvailableItems.every((item) => selectedItems.value.includes(item))
-
-  if (shouldReset || hadAllAvailableSelected) {
-    if (!arraysEqual(selectedItems.value, availableItems)) {
-      selectedItems.value = [...availableItems]
-    }
-    return
-  }
-
-  const nextSelectedItems = selectedItems.value.filter((item) => availableItems.includes(item))
-  if (!arraysEqual(selectedItems.value, nextSelectedItems)) {
-    selectedItems.value = nextSelectedItems
-  }
-}
-
-const syncMaxDurationToAvailable = (shouldReset: boolean) => {
-  if (shouldReset) {
-    if (maxDurationMinutes.value !== availableMaxDurationMinutes.value) {
-      maxDurationMinutes.value = availableMaxDurationMinutes.value
-    }
-    return
-  }
-
-  const nextMaxDuration = Math.min(maxDurationMinutes.value, availableMaxDurationMinutes.value)
-  if (maxDurationMinutes.value !== nextMaxDuration) {
-    maxDurationMinutes.value = nextMaxDuration
-  }
-}
+const timeFilter = ([start, end]: [number, number]): [number, number] | undefined =>
+  start !== 0 || end < 1439 ? [start, end] : undefined
 
 const buildSearchResultsQuery = (): SearchResultsQuery => {
   const query: SearchResultsQuery = {
@@ -424,94 +346,39 @@ const buildSearchResultsQuery = (): SearchResultsQuery => {
     query.exactStops = automaticExactStops.value
   }
 
-  const explicitProviders = getExplicitSelection(selectedProviders.value, providerFilters.value)
-  if (explicitProviders.length > 0) {
-    query.providers = explicitProviders
-  }
+  if (selectedProviders.value.length) query.providers = selectedProviders.value
+  if (selectedAirlines.value.length) query.airlines = selectedAirlines.value
+  if (selectedDepartureAirports.value.length) query.departureAirports = selectedDepartureAirports.value
+  if (selectedArrivalAirports.value.length) query.arrivalAirports = selectedArrivalAirports.value
+  if (maxDurationMinutes.value > 0) query.maxDuration = maxDurationMinutes.value
 
-  if (response.value && maxDurationMinutes.value > 0 && maxDurationMinutes.value < availableMaxDurationMinutes.value) {
-    query.maxDuration = maxDurationMinutes.value
-  }
-
-  const explicitAirlines = getExplicitSelection(selectedAirlines.value, airlineFilters.value)
-  if (explicitAirlines.length > 0) {
-    query.airlines = explicitAirlines
-  }
-
-  const explicitDepartureAirports = getExplicitSelection(selectedDepartureAirports.value, departureAirportFilters.value)
-  if (explicitDepartureAirports.length > 0) {
-    query.departureAirports = explicitDepartureAirports
-  }
-
-  const explicitArrivalAirports = getExplicitSelection(selectedArrivalAirports.value, arrivalAirportFilters.value)
-  if (explicitArrivalAirports.length > 0) {
-    query.arrivalAirports = explicitArrivalAirports
-  }
-
-  if (departureTimeRange.value[0] !== 0 || departureTimeRange.value[1] !== 1439) {
-    query.departureTime = [...departureTimeRange.value] as [number, number]
-  }
-
-  if (arrivalTimeRange.value[0] !== 0 || arrivalTimeRange.value[1] !== 1439) {
-    query.arrivalTime = [...arrivalTimeRange.value] as [number, number]
-  }
-
-  if (tripType.value === 'return') {
-    if (returnDepartureTimeRange.value[0] !== 0 || returnDepartureTimeRange.value[1] !== 1439) {
-      query.returnDepartureTime = [...returnDepartureTimeRange.value] as [number, number]
-    }
-
-    if (returnArrivalTimeRange.value[0] !== 0 || returnArrivalTimeRange.value[1] !== 1439) {
-      query.returnArrivalTime = [...returnArrivalTimeRange.value] as [number, number]
-    }
-
-    if (selectedOutboundLegId.value) {
-      query.outboundLegId = selectedOutboundLegId.value
-    }
-
-    if (selectedReturnLegId.value) {
-      query.returnLegId = selectedReturnLegId.value
-    }
+  if (!selectedOutboundLegId.value) {
+    query.departureTime = timeFilter(departureTimeRange.value)
+    query.arrivalTime = timeFilter(arrivalTimeRange.value)
+  } else if (resultTripType.value === 'return') {
+    query.returnDepartureTime = timeFilter(returnDepartureTimeRange.value)
+    query.returnArrivalTime = timeFilter(returnArrivalTimeRange.value)
+    query.outboundLegId = selectedOutboundLegId.value
+    query.ranking = returnRanking.value
+    if (outboundPriceOptionId.value) query.outboundPriceOptionId = outboundPriceOptionId.value
+    if (selectedReturnLegId.value) query.returnLegId = selectedReturnLegId.value
   }
 
   return query
 }
 
+// Back can restore automatic stops without changing the current direct-only query.
 watch(
-  response,
-  (nextResponse, previousResponse) => {
-    const shouldResetFilters = Boolean(nextResponse) && (
-      (!previousResponse && !hasHydratedFiltersFromUrl.value) || shouldInitializeResultStageFilters
-    )
-    const previousProviderFilters = previousResponse?.filters.providers.map((option: { value: string }) => option.value) ?? []
-    const previousAirlineFilters = previousResponse?.filters.airlines.map((option: { value: string }) => option.value) ?? []
-    const previousDepartureAirportFilters = previousResponse?.filters.departureAirports.map((option: { value: string }) => option.value) ?? []
-    const previousArrivalAirportFilters = previousResponse?.filters.arrivalAirports.map((option: { value: string }) => option.value) ?? []
+  [response, () => automaticStops.value !== null],
+  ([nextResponse, automatic], [previousResponse]) => {
+    if (nextResponse !== previousResponse) filterOutboundLegId.value = selectedOutboundLegId.value
+    const minimumStops = filters.value?.stops.minimumAvailableStops
+    if (searchSession.value?.status === 'running' || !automatic || minimumStops == null) return
 
-    syncSelectedFiltersToAvailable(selectedProviders, providerFilters.value, previousProviderFilters, shouldResetFilters)
-    syncSelectedFiltersToAvailable(selectedAirlines, airlineFilters.value, previousAirlineFilters, shouldResetFilters)
-    syncSelectedFiltersToAvailable(selectedDepartureAirports, departureAirportFilters.value, previousDepartureAirportFilters, shouldResetFilters)
-    syncSelectedFiltersToAvailable(selectedArrivalAirports, arrivalAirportFilters.value, previousArrivalAirportFilters, shouldResetFilters)
-    syncMaxDurationToAvailable(shouldResetFilters)
-
-    if (nextResponse && searchSession.value?.status !== 'running' && !hasSelectedBestAvailableStops) {
-      const hasDefaultStopSelection = includeDirectFlights.value
-        && !includeOneStopFlights.value
-        && !includeTwoPlusStopFlights.value
-      const minimumStops = nextResponse.filters.stops.minimumAvailableStops
-
-      if (hasDefaultStopSelection && minimumStops !== null && minimumStops !== undefined && minimumStops > 0) {
-        includeDirectFlights.value = false
-        includeOneStopFlights.value = minimumStops === 1
-        includeTwoPlusStopFlights.value = minimumStops >= 2
-        automaticExactStops.value = minimumStops >= 2 ? minimumStops : null
-      }
-
-      hasSelectedBestAvailableStops = true
-    }
-
-    hasHydratedFiltersFromUrl.value = false
-    if (nextResponse) shouldInitializeResultStageFilters = false
+    automaticStops.value = minimumStops
+    includeDirectFlights.value = minimumStops === 0
+    includeOneStopFlights.value = minimumStops === 1
+    includeTwoPlusStopFlights.value = minimumStops >= 2
   },
   { immediate: true },
 )
@@ -519,59 +386,14 @@ watch(
 watch(
   [includeDirectFlights, includeOneStopFlights, includeTwoPlusStopFlights],
   ([direct, oneStop, twoPlusStop]) => {
-    if (automaticExactStops.value !== null && (direct || oneStop || !twoPlusStop)) {
-      automaticExactStops.value = null
+    const stops = automaticStops.value
+    if (stops !== null && (direct !== (stops === 0) || oneStop !== (stops === 1) || twoPlusStop !== (stops >= 2))) {
+      automaticStops.value = null
     }
   },
 )
 
-watch(
-  [
-    includeDirectFlights,
-    includeOneStopFlights,
-    includeTwoPlusStopFlights,
-    selectedProviders,
-    selectedAirlines,
-    selectedDepartureAirports,
-    selectedArrivalAirports,
-    maxDurationMinutes,
-    departureTimeRange,
-    arrivalTimeRange,
-    returnDepartureTimeRange,
-    returnArrivalTimeRange,
-    selectedOutboundLegId,
-    selectedReturnLegId,
-  ],
-  () => {
-    if (currentPage.value !== 1) {
-      currentPage.value = 1
-    }
-  },
-  { deep: true },
-)
-
-watch(
-  [
-    includeDirectFlights,
-    includeOneStopFlights,
-    includeTwoPlusStopFlights,
-    selectedProviders,
-    selectedAirlines,
-    selectedDepartureAirports,
-    selectedArrivalAirports,
-    maxDurationMinutes,
-    departureTimeRange,
-    arrivalTimeRange,
-    returnDepartureTimeRange,
-    returnArrivalTimeRange,
-    selectedOutboundLegId,
-    selectedReturnLegId,
-  ],
-  () => {
-    scheduleSearchSessionRefresh()
-  },
-  { deep: true },
-)
+watch(buildSearchResultsQuery, scheduleSearchSessionRefresh, { deep: true })
 
 watch(
   pageTitle,
@@ -581,13 +403,8 @@ watch(
   { immediate: true },
 )
 
-onMounted(() => {
-  initializeRouteState()
-})
-
-onBeforeUnmount(() => {
-  disposeSearchSession()
-})
+onMounted(initializeRouteState)
+onBeforeUnmount(disposeSearchSession)
 
 const toggleExpanded = (resultId: string) => {
   if (expandedResultIds.value.includes(resultId)) {
@@ -598,10 +415,13 @@ const toggleExpanded = (resultId: string) => {
   expandedResultIds.value = [...expandedResultIds.value, resultId]
 }
 
-const resetFiltersForResultStage = () => {
-  includeDirectFlights.value = true
-  includeOneStopFlights.value = false
-  includeTwoPlusStopFlights.value = false
+const resetFiltersForResultStage = (resetStops = true) => {
+  if (resetStops) {
+    automaticStops.value = 0
+    includeDirectFlights.value = true
+    includeOneStopFlights.value = false
+    includeTwoPlusStopFlights.value = false
+  }
   selectedProviders.value = []
   selectedAirlines.value = []
   selectedDepartureAirports.value = []
@@ -611,20 +431,24 @@ const resetFiltersForResultStage = () => {
   arrivalTimeRange.value = [0, 1439]
   returnDepartureTimeRange.value = [0, 1439]
   returnArrivalTimeRange.value = [0, 1439]
-  automaticExactStops.value = null
-  hasSelectedBestAvailableStops = false
-  shouldInitializeResultStageFilters = true
 }
 
 const toggleLegFilter = ({ legId, legIndex }: { legId: string; legIndex: number }) => {
   if (legIndex === 0) {
     const isClearingSelection = selectedOutboundLegId.value === legId
+    const hasSellerFilter = selectedProviders.value.length > 0
     resetFiltersForResultStage()
     selectedOutboundLegId.value = isClearingSelection ? null : legId
+    selectedReturnLegId.value = null
     returnRanking.value = 'best'
     selectedOutboundResult.value = isClearingSelection
       ? null
       : loadedResults.value.find((result) => result.legs[0]?.id === legId) ?? null
+    const outbound = selectedOutboundResult.value
+    // A round-trip preview can arrive before the flight's one-way fares.
+    outboundPriceOptionId.value = outbound?.isBundleOnly && !hasSellerFilter
+      ? null
+      : outbound?.priceOptions[0]?.id ?? null
     return
   }
 
@@ -634,9 +458,19 @@ const toggleLegFilter = ({ legId, legIndex }: { legId: string; legIndex: number 
 const clearLegFilters = () => {
   if (selectedOutboundLegId.value || selectedReturnLegId.value) resetFiltersForResultStage()
   selectedOutboundLegId.value = null
+  outboundPriceOptionId.value = null
   selectedOutboundResult.value = null
   selectedReturnLegId.value = null
   returnRanking.value = 'best'
+}
+
+const submitSearch = () => {
+  const restarting = isExpired.value && draftMatchesSearch.value
+  if (!validationError.value && !isPendingLinkedSearch() && !restarting) {
+    if (selectedOutboundLegId.value) clearLegFilters()
+    else resetFiltersForResultStage(!draftMatchesSearch.value || automaticStops.value !== null)
+  }
+  return searchFlights()
 }
 
 const updateReturnRanking = (ranking: ReturnRanking) => {
@@ -654,15 +488,11 @@ const swapLocations = () => {
   const previousDestinationAirports = [...destinationAirports.value]
   const previousOriginInput = originInput.value
   const previousDestinationInput = destinationInput.value
-  const previousOriginSuggestions = [...originSuggestions.value]
-  const previousDestinationSuggestions = [...destinationSuggestions.value]
 
   originAirports.value = previousDestinationAirports
   destinationAirports.value = previousOriginAirports
   originInput.value = previousDestinationInput
   destinationInput.value = previousOriginInput
-  originSuggestions.value = previousDestinationSuggestions
-  destinationSuggestions.value = previousOriginSuggestions
 }
 
 </script>
@@ -722,26 +552,41 @@ const swapLocations = () => {
       />
     </div>
 
-    <p v-if="error" class="error-message" role="alert">{{ error }}</p>
+    <p v-if="formError && validationError && !isSearchCollapsed" class="error-message" role="alert">{{ validationError }}</p>
+    <p v-if="error && !canRetryPage" class="error-message" role="alert">
+      {{ error }}
+      <button v-if="canRetry" type="button" @click="retry">Retry</button>
+      <button v-else-if="isExpired && draftMatchesSearch" type="button" @click="submitSearch">Search again</button>
+      <button v-else-if="isExpired && isSearchCollapsed" type="button" @click="isSearchCollapsed = false">Edit search</button>
+    </p>
+    <p v-if="searchSession?.status === 'completed' && searchSession.failedCombinations" class="error-message warning" role="status">
+      Results may be incomplete. {{ searchSession.failedCombinations }} of {{ searchSession.totalCombinations }} searches failed.
+      <template v-if="searchSession.failedOutboundCombinations">{{ searchSession.failedOutboundCombinations }} outbound.</template>
+      <template v-if="searchSession.failedReturnCombinations">{{ searchSession.failedReturnCombinations }} return.</template>
+      <template v-if="searchSession.failedRoundTripCombinations">{{ searchSession.failedRoundTripCombinations }} round trip.</template>
+    </p>
+    <p v-if="searchSession?.isTruncated" class="error-message warning" role="status">
+      This search reached the fare limit. Narrow the dates or airports to see more options.
+    </p>
 
     <Transition name="progress-shell">
       <SearchProgress v-if="isPolling && searchSession" :session="searchSession" />
     </Transition>
 
-    <section class="results-grid" :class="{ 'results-only': !response }">
+    <section class="results-grid" :inert="isExpired || undefined" :class="{ 'results-only': !response }">
       <SearchFilters
         v-if="response"
-        :trip-type="tripType"
+        :trip-type="resultTripType"
         :selected-outbound-leg-id="selectedOutboundLegId"
         :automatic-exact-stops="automaticExactStops"
         :stop-counts="displayedStopCounts"
         v-model:include-direct-flights="includeDirectFlights"
         v-model:include-one-stop-flights="includeOneStopFlights"
         v-model:include-two-plus-stop-flights="includeTwoPlusStopFlights"
-        v-model:selected-providers="selectedProviders"
-        v-model:selected-airlines="selectedAirlines"
-        v-model:selected-departure-airports="selectedDepartureAirports"
-        v-model:selected-arrival-airports="selectedArrivalAirports"
+        v-model:selected-providers="visibleProviders"
+        v-model:selected-airlines="visibleAirlines"
+        v-model:selected-departure-airports="visibleDepartures"
+        v-model:selected-arrival-airports="visibleArrivals"
         v-model:departure-time-range="departureTimeRange"
         v-model:arrival-time-range="arrivalTimeRange"
         v-model:return-departure-time-range="returnDepartureTimeRange"
@@ -756,11 +601,14 @@ const swapLocations = () => {
 
       <SearchResultsPanel
         v-if="response"
-        :trip-type="tripType"
+        :trip-type="resultTripType"
         :response="response"
-        :results="filteredResults"
+        :results="loadedResults"
         :is-polling="isPolling"
+        :is-refreshing="isRefreshing"
+        :refresh-failed="refreshFailed"
         :is-loading-more="isLoadingMore"
+        :can-retry-page="canRetryPage"
         :selected-outbound-leg-id="selectedOutboundLegId"
         :selected-return-leg-id="selectedReturnLegId"
         :selected-outbound-summary-result="selectedOutboundSummaryResult"
@@ -776,6 +624,7 @@ const swapLocations = () => {
         @toggle-expanded="toggleExpanded"
         @filter-leg="toggleLegFilter"
         @load-more="loadNextPage"
+        @retry-page="retry"
       />
     </section>
   </main>

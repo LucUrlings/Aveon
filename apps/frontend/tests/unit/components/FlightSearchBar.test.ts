@@ -54,6 +54,7 @@ describe('FlightSearchBar', () => {
     await wrapper.get('form').trigger('submit')
     await wrapper.get('.collapse-toggle').trigger('click')
     await wrapper.get('.swap-locations-button').trigger('click')
+    await wrapper.get('input[placeholder="Add airport or city"]').trigger('focus')
     await wrapper.get('input[placeholder="Add airport or city"]').trigger('keydown', { key: 'Enter' })
     await wrapper.findAll('.suggestion-button')[0].trigger('click')
 

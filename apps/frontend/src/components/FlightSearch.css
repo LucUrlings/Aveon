@@ -83,6 +83,22 @@ h1 {
   border: 1px solid rgba(190, 18, 60, 0.18);
 }
 
+.error-message.warning {
+  color: #74430a;
+  background: var(--warning-soft);
+  border-color: var(--warning);
+}
+
+.error-message button {
+  padding: 4px 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  border: 0;
+  cursor: pointer;
+}
+
 .progress-shell {
   margin: 0 auto 10px;
   padding: 10px 12px;

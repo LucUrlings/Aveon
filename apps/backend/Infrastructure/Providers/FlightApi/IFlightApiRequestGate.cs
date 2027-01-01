@@ -12,5 +12,5 @@ public interface IFlightApiRequestGate
 
     void RecordLiveCall();
 
-    void RecordThrottledResponse();
+    void RecordThrottledResponse(TimeSpan retryDelay);
 }

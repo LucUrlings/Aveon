@@ -27,194 +27,148 @@ public sealed class FlightApiClient(
 
     private readonly FlightApiOptions _options = options.Value;
 
-    public async Task<FlightApiOneWayResponse> SearchOneWayAsync(
+    public Task<FlightApiOneWayResponse> SearchOneWayAsync(
         ProviderSearchRequest request,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(_options.ApiKey))
-        {
-            throw new InvalidOperationException("FlightApi:ApiKey is not configured.");
-        }
-
         var cacheKey = ProviderCacheKeyBuilder.BuildFlightApiOneWaySearchKey(request);
-        var cachedResponse = await providerResponseCache.GetAsync<FlightApiOneWayResponse>(cacheKey, cancellationToken);
-        if (cachedResponse is not null)
-        {
-            requestGate.RecordCacheHit();
-            logger.LogInformation("FlightApi cache hit for key {CacheKey}", cacheKey);
-            return cachedResponse;
-        }
-
-        logger.LogInformation("FlightApi cache miss for key {CacheKey}", cacheKey);
-
         var cabinClass = MapCabinClass(request.CabinClass);
         var path = $"onewaytrip/{_options.ApiKey}/{request.OriginAirport}/{request.DestinationAirport}/{request.DepartureDate:yyyy-MM-dd}/{request.Adults}/0/0/{cabinClass}/{request.Currency}";
-        var stopwatch = Stopwatch.StartNew();
-
-        logger.LogInformation(
-            "Calling FlightApi one-way search for {OriginAirport} -> {DestinationAirport} on {DepartureDate} for {Adults} adults in {CabinClass} using cache key {CacheKey}",
-            request.OriginAirport,
-            request.DestinationAirport,
-            request.DepartureDate,
-            request.Adults,
-            cabinClass,
-            cacheKey);
-
-        try
-        {
-            var result = await requestCoalescer.RunAsync(cacheKey, async sharedCancellationToken =>
-            {
-                var live = await GetLiveResponseAsync<FlightApiOneWayResponse>(path, sharedCancellationToken);
-                await providerResponseCache.SetAsync(cacheKey, live, sharedCancellationToken);
-                return live;
-            }, cancellationToken);
-            stopwatch.Stop();
-            logger.LogInformation(
-                "FlightApi one-way search succeeded for {OriginAirport} -> {DestinationAirport} on {DepartureDate} in {ElapsedMilliseconds} ms",
-                request.OriginAirport,
-                request.DestinationAirport,
-                request.DepartureDate,
-                stopwatch.ElapsedMilliseconds);
-
-            return result;
-        }
-        catch (Exception ex)
-        {
-            stopwatch.Stop();
-            logger.LogError(
-                ex,
-                "FlightApi one-way search request failed for {OriginAirport} -> {DestinationAirport} on {DepartureDate} after {ElapsedMilliseconds} ms",
-                request.OriginAirport,
-                request.DestinationAirport,
-                request.DepartureDate,
-                stopwatch.ElapsedMilliseconds);
-            throw;
-        }
+        return GetCachedResponseAsync<FlightApiOneWayResponse>(cacheKey, path, cancellationToken, expectedLegCount: 1);
     }
 
-    public async Task<FlightApiOneWayResponse> SearchRoundTripAsync(
+    public Task<FlightApiOneWayResponse> SearchRoundTripAsync(
         ProviderRoundTripSearchRequest request,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(_options.ApiKey))
-        {
-            throw new InvalidOperationException("FlightApi:ApiKey is not configured.");
-        }
-
         var cacheKey = ProviderCacheKeyBuilder.BuildFlightApiRoundTripSearchKey(request);
-        var cachedResponse = await providerResponseCache.GetAsync<FlightApiOneWayResponse>(cacheKey, cancellationToken);
-        if (cachedResponse is not null)
-        {
-            requestGate.RecordCacheHit();
-            logger.LogInformation("FlightApi round-trip cache hit for key {CacheKey}", cacheKey);
-            return cachedResponse;
-        }
-
-        logger.LogInformation("FlightApi round-trip cache miss for key {CacheKey}", cacheKey);
-
         var cabinClass = MapCabinClass(request.CabinClass);
         var path = $"roundtrip/{_options.ApiKey}/{request.OriginAirport}/{request.DestinationAirport}/{request.DepartureDate:yyyy-MM-dd}/{request.ReturnDate:yyyy-MM-dd}/{request.Adults}/0/0/{cabinClass}/{request.Currency}";
-        var stopwatch = Stopwatch.StartNew();
-
-        logger.LogInformation(
-            "Calling FlightApi round-trip search for {OriginAirport} -> {DestinationAirport} on {DepartureDate} returning {ReturnDate} for {Adults} adults in {CabinClass} using cache key {CacheKey}",
-            request.OriginAirport,
-            request.DestinationAirport,
-            request.DepartureDate,
-            request.ReturnDate,
-            request.Adults,
-            cabinClass,
-            cacheKey);
-
-        try
-        {
-            var result = await requestCoalescer.RunAsync(cacheKey, async sharedCancellationToken =>
-            {
-                var live = await GetLiveResponseAsync<FlightApiOneWayResponse>(path, sharedCancellationToken);
-                await providerResponseCache.SetAsync(cacheKey, live, sharedCancellationToken);
-                return live;
-            }, cancellationToken);
-            stopwatch.Stop();
-            logger.LogInformation(
-                "FlightApi round-trip search succeeded for {OriginAirport} -> {DestinationAirport} on {DepartureDate} returning {ReturnDate} in {ElapsedMilliseconds} ms",
-                request.OriginAirport,
-                request.DestinationAirport,
-                request.DepartureDate,
-                request.ReturnDate,
-                stopwatch.ElapsedMilliseconds);
-
-            return result;
-        }
-        catch (Exception ex)
-        {
-            stopwatch.Stop();
-            logger.LogError(
-                ex,
-                "FlightApi round-trip search request failed for {OriginAirport} -> {DestinationAirport} on {DepartureDate} returning {ReturnDate} after {ElapsedMilliseconds} ms",
-                request.OriginAirport,
-                request.DestinationAirport,
-                request.DepartureDate,
-                request.ReturnDate,
-                stopwatch.ElapsedMilliseconds);
-            throw;
-        }
+        return GetCachedResponseAsync<FlightApiOneWayResponse>(cacheKey, path, cancellationToken, expectedLegCount: 2);
     }
 
-    public async Task<FlightApiCodeLookupResponse> SearchAirportsAsync(
+    public Task<FlightApiCodeLookupResponse> SearchAirportsAsync(
         string query,
         CancellationToken cancellationToken)
+    {
+        var cacheKey = ProviderCacheKeyBuilder.BuildFlightApiAirportLookupKey(query);
+        var path = $"iata/{_options.ApiKey}?name={Uri.EscapeDataString(query)}&type=airport";
+        return GetCachedResponseAsync<FlightApiCodeLookupResponse>(cacheKey, path, cancellationToken);
+    }
+
+    private Task<T> GetCachedResponseAsync<T>(string cacheKey, string path, CancellationToken cancellationToken, int expectedLegCount = 0)
+        where T : class
     {
         if (string.IsNullOrWhiteSpace(_options.ApiKey))
         {
             throw new InvalidOperationException("FlightApi:ApiKey is not configured.");
         }
 
-        var cacheKey = ProviderCacheKeyBuilder.BuildFlightApiAirportLookupKey(query);
-        var cachedResponse = await providerResponseCache.GetAsync<FlightApiCodeLookupResponse>(cacheKey, cancellationToken);
-        if (cachedResponse is not null)
+        // Include the cache read so a delayed miss cannot start a second request after the first finishes.
+        return requestCoalescer.RunAsync<T>(cacheKey, async token =>
         {
-            requestGate.RecordCacheHit();
-            logger.LogInformation("FlightApi airport lookup cache hit for key {CacheKey}", cacheKey);
-            return cachedResponse;
-        }
-
-        logger.LogInformation("FlightApi airport lookup cache miss for key {CacheKey}", cacheKey);
-
-        var path = $"iata/{_options.ApiKey}?name={Uri.EscapeDataString(query)}&type=airport";
-        var trimmedQuery = query.Trim();
-        var stopwatch = Stopwatch.StartNew();
-
-        logger.LogInformation(
-            "Calling FlightApi airport lookup for query {Query} using cache key {CacheKey}",
-            trimmedQuery,
-            cacheKey);
-
-        try
-        {
-            var result = await requestCoalescer.RunAsync(cacheKey, async sharedCancellationToken =>
+            try
             {
-                var live = await GetLiveResponseAsync<FlightApiCodeLookupResponse>(path, sharedCancellationToken);
-                await providerResponseCache.SetAsync(cacheKey, live, sharedCancellationToken);
-                return live;
-            }, cancellationToken);
-            stopwatch.Stop();
-            logger.LogInformation(
-                "FlightApi airport lookup succeeded for query {Query} in {ElapsedMilliseconds} ms",
-                trimmedQuery,
-                stopwatch.ElapsedMilliseconds);
+                var cached = await providerResponseCache.GetAsync<T>(cacheKey, token);
+                if (cached is not null)
+                {
+                    ValidateResponse(cached, expectedLegCount);
+                    requestGate.RecordCacheHit();
+                    logger.LogInformation("FlightApi cache hit for key {CacheKey}", cacheKey);
+                    return cached;
+                }
+            }
+            catch (Exception ex) when (IsCacheFailure(ex))
+            {
+                logger.LogWarning("FlightApi cache read failed for {CacheKey} ({Reason})", cacheKey, ex.GetType().Name);
+            }
 
-            return result;
-        }
-        catch (Exception ex)
+            logger.LogInformation("FlightApi cache miss for key {CacheKey}", cacheKey);
+            var stopwatch = Stopwatch.StartNew();
+            T live;
+            try
+            {
+                live = await GetLiveResponseAsync<T>(path, token);
+                ValidateResponse(live, expectedLegCount);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                logger.LogError(ex, "FlightApi request failed for {CacheKey} after {ElapsedMilliseconds} ms",
+                    cacheKey, stopwatch.ElapsedMilliseconds);
+                throw;
+            }
+
+            try
+            {
+                await providerResponseCache.SetAsync(cacheKey, live, token);
+            }
+            catch (Exception ex) when (IsCacheFailure(ex))
+            {
+                logger.LogWarning("FlightApi cache write failed for {CacheKey} ({Reason})", cacheKey, ex.GetType().Name);
+            }
+
+            logger.LogInformation("FlightApi request succeeded for {CacheKey} in {ElapsedMilliseconds} ms",
+                cacheKey, stopwatch.ElapsedMilliseconds);
+            return live;
+        }, cancellationToken);
+    }
+
+    private static bool IsCacheFailure(Exception error) =>
+        error is StackExchange.Redis.RedisException or TimeoutException or JsonException or IOException;
+
+    private static void ValidateResponse(object response, int expectedLegCount)
+    {
+        // Explicit nulls can override the non-null list initializers on provider DTOs.
+        static bool ValidList<TItem>(List<TItem>? items) =>
+            items is not null && !items.Exists(static item => item is null);
+
+        if (response is FlightApiCodeLookupResponse lookup && !ValidList(lookup.Data))
+            throw new JsonException("Invalid airport collection in FlightApi response.");
+        if (response is not FlightApiOneWayResponse fare) return;
+
+        if (fare.Places is null || fare.Carriers is null || fare.Agents is null ||
+            fare.Legs is null || fare.Segments is null || fare.Itineraries is null)
+            throw new JsonException("Invalid collection in FlightApi response.");
+
+        // Keep usable fares without caching a malformed response as a successful empty search.
+        var discarded = fare.Places.RemoveAll(place => place is null);
+        discarded += fare.Carriers.RemoveAll(carrier => carrier is null);
+        discarded += fare.Agents.RemoveAll(agent => agent is null);
+        discarded += fare.Legs.RemoveAll(leg => leg?.Id is null || !ValidList(leg.SegmentIds));
+        discarded += fare.Segments.RemoveAll(segment => segment?.Id is null);
+        discarded += fare.Itineraries.RemoveAll(itinerary => itinerary is null ||
+            !ValidList(itinerary.LegIds) || itinerary.PricingOptions is null);
+        for (var index = 0; index < fare.Itineraries.Count; index++)
         {
-            stopwatch.Stop();
-            logger.LogError(
-                ex,
-                "FlightApi airport lookup request failed for query {Query} after {ElapsedMilliseconds} ms",
-                trimmedQuery,
-                stopwatch.ElapsedMilliseconds);
-            throw;
+            var itinerary = fare.Itineraries[index];
+            var options = itinerary.PricingOptions;
+            var removed = options.RemoveAll(option => option?.Items is null);
+            for (var i = options.Count - 1; i >= 0; i--)
+            {
+                // These IDs are only a fallback when a ticket doesn't identify its seller.
+                if (!ValidList(options[i].AgentIds)) options[i] = options[i] with { AgentIds = [] };
+                var items = options[i].Items;
+                if (items.RemoveAll(item => item is null || !ValidList(item.SegmentIds)) == 0) continue;
+
+                // After a missing ticket, require explicit segment coverage and an independent price.
+                removed++;
+                items.RemoveAll(item => item.SegmentIds.Count == 0);
+                if (items.Count == 0) options.RemoveAt(i);
+                else options[i] = options[i] with { Price = null };
+            }
+            if (removed == 0) continue;
+
+            discarded += removed;
+            // The shared checkout could belong to the discarded seller.
+            fare.Itineraries[index] = itinerary with { DeepLink = null };
         }
+
+        var offers = fare.Itineraries.Where(itinerary => itinerary.PricingOptions.Count > 0);
+        if (discarded == 0 && !offers.Any()) return;
+        var segments = fare.GetSegmentsById();
+        var legs = fare.GetLegsById(segments);
+        if (!offers.Any(itinerary => itinerary.GetFares(expectedLegCount, legs, segments).Any()))
+            throw new JsonException("FlightApi returned no fares with a schedule and price.");
     }
 
     public async Task<FlightApiScheduleResponse> SearchDepartureScheduleAsync(
@@ -269,57 +223,69 @@ public sealed class FlightApiClient(
         string path,
         CancellationToken cancellationToken,
         bool retryTransientScheduleBadRequest = false)
-        where T : new()
+        where T : class
     {
         var maximumAttempts = Math.Max(_options.MaxRetryAttempts, 1);
 
-        for (var attempt = 1; attempt <= maximumAttempts; attempt += 1)
+        for (var attempt = 1; ; attempt++)
         {
-            TimeSpan? retryDelay = null;
-            HttpStatusCode? retryStatusCode = null;
-            using (await requestGate.AcquireAsync(cancellationToken))
+            TimeSpan retryDelay;
+            string reason;
+            try
             {
+                using var lease = await requestGate.AcquireAsync(cancellationToken);
+                // ResponseHeadersRead ends HttpClient's timeout at the headers. Bound the body read as well.
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(httpClient.Timeout);
                 requestGate.RecordLiveCall();
-                using var response = await httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-
-                if (!response.IsSuccessStatusCode)
+                using var response = await httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                if (response.IsSuccessStatusCode)
                 {
-                    var summary = await ReadErrorSummaryAsync(response, cancellationToken);
-                    var isThrottled = response.StatusCode == HttpStatusCode.TooManyRequests;
-                    var isTransientScheduleFailure = retryTransientScheduleBadRequest
-                        && IsTransientScheduleBadRequest(response.StatusCode, summary);
-
-                    if (isThrottled)
-                    {
-                        requestGate.RecordThrottledResponse();
-                    }
-
-                    if ((isThrottled || isTransientScheduleFailure) && attempt < maximumAttempts)
-                    {
-                        retryDelay = GetRetryDelay(response, attempt, _options.MaxRetryDelaySeconds);
-                        retryStatusCode = response.StatusCode;
-                    }
-                    else
-                    {
-                        throw new FlightApiResponseException(response.StatusCode, summary, ProviderRequestId(response));
-                    }
+                    return await response.Content.ReadFromJsonAsync<T>(SerializerOptions, timeout.Token)
+                        ?? throw new JsonException("FlightApi returned a null response.");
                 }
-                else
+
+                var status = response.StatusCode;
+                retryDelay = GetRetryDelay(attempt, response);
+                if (status == HttpStatusCode.TooManyRequests)
                 {
-                    return await response.Content.ReadFromJsonAsync<T>(SerializerOptions, cancellationToken) ?? new T();
+                    requestGate.RecordThrottledResponse(retryDelay);
                 }
+
+                string summary;
+                try
+                {
+                    summary = await ReadErrorSummaryAsync(response, timeout.Token);
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                    ex is IOException or HttpRequestException or OperationCanceledException or InvalidOperationException)
+                {
+                    // A broken diagnostic body must not change the retry policy for a known status.
+                    summary = "Response body unavailable";
+                }
+                var retryable = status is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout
+                    or HttpStatusCode.InternalServerError or HttpStatusCode.BadGateway
+                    or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout
+                    || (retryTransientScheduleBadRequest && IsTransientScheduleBadRequest(status, summary));
+                if (!retryable || attempt >= maximumAttempts)
+                {
+                    throw new FlightApiResponseException(status, summary, ProviderRequestId(response));
+                }
+                reason = $"HTTP {(int)status}";
+            }
+            catch (Exception ex) when (
+                attempt < maximumAttempts && !cancellationToken.IsCancellationRequested &&
+                ex is HttpRequestException { StatusCode: null } or IOException or OperationCanceledException)
+            {
+                reason = ex.GetType().Name;
+                retryDelay = GetRetryDelay(attempt);
             }
 
             logger.LogWarning(
-                "FlightApi returned retryable HTTP {StatusCode}; retrying attempt {Attempt} of {MaximumAttempts} after {Delay}",
-                (int)retryStatusCode!.Value,
-                attempt + 1,
-                maximumAttempts,
-                retryDelay);
-            await Task.Delay(retryDelay.Value, cancellationToken);
+                "FlightApi request failed ({Reason}); retrying attempt {Attempt} of {MaximumAttempts} after {Delay}",
+                reason, attempt + 1, maximumAttempts, retryDelay);
+            await Task.Delay(retryDelay, cancellationToken);
         }
-
-        throw new InvalidOperationException("FlightApi retry loop completed without a response.");
     }
 
     private static bool IsTransientScheduleBadRequest(HttpStatusCode statusCode, string summary) =>
@@ -413,27 +379,17 @@ public sealed class FlightApiClient(
         return null;
     }
 
-    private static TimeSpan GetRetryDelay(HttpResponseMessage response, int attempt, int maxRetryDelaySeconds)
+    private TimeSpan GetRetryDelay(int attempt, HttpResponseMessage? response = null)
     {
-        TimeSpan? retryAfter = response.Headers.RetryAfter?.Delta;
-        if (retryAfter is null && response.Headers.RetryAfter?.Date is { } retryDate)
-        {
-            retryAfter = retryDate - DateTimeOffset.UtcNow;
-        }
-        if (retryAfter is not null)
-        {
-            return ClampDelay(retryAfter.Value > TimeSpan.Zero ? retryAfter.Value : TimeSpan.FromMilliseconds(100), maxRetryDelaySeconds);
-        }
+        // The local backoff cap must never shorten the provider's requested cooldown.
+        var retryAfter = response?.Headers.RetryAfter;
+        if ((retryAfter?.Delta ?? retryAfter?.Date - DateTimeOffset.UtcNow) is { } cooldown)
+            return cooldown > TimeSpan.Zero ? cooldown : TimeSpan.FromMilliseconds(100);
 
-        var boundedExponentialDelay = TimeSpan.FromMilliseconds(250 * Math.Pow(2, attempt - 1));
-        var jitter = TimeSpan.FromMilliseconds(Random.Shared.Next(0, 151));
-        return ClampDelay(boundedExponentialDelay + jitter, maxRetryDelaySeconds);
+        var backoffMs = 250 * Math.Pow(2, attempt - 1) + Random.Shared.Next(151);
+        var capMs = Math.Max(_options.MaxRetryDelaySeconds, 1) * 1000d;
+        return TimeSpan.FromMilliseconds(Math.Min(backoffMs, capMs));
     }
-
-    private static TimeSpan ClampDelay(TimeSpan delay, int maxRetryDelaySeconds) =>
-        delay <= TimeSpan.FromSeconds(Math.Max(maxRetryDelaySeconds, 1))
-            ? delay
-            : TimeSpan.FromSeconds(Math.Max(maxRetryDelaySeconds, 1));
 
     private static string MapCabinClass(string cabinClass) =>
         cabinClass.Trim().ToLowerInvariant() switch

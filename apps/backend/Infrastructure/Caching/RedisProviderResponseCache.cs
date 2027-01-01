@@ -1,5 +1,6 @@
 using System.Text.Json;
 using backend.Infrastructure.Models;
+using backend.Infrastructure.Providers.FlightApi.Models;
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 
@@ -12,11 +13,13 @@ public sealed class RedisProviderResponseCache(
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
 
     private readonly IDatabase _database = connectionMultiplexer.GetDatabase();
-    private readonly TimeSpan _ttl = TimeSpan.FromMinutes(options.Value.FlightApiOneWayTtlMinutes);
+    private readonly TimeSpan _fareTtl = TimeSpan.FromMinutes(options.Value.FlightApiOneWayTtlMinutes);
+    private readonly TimeSpan _airportTtl = TimeSpan.FromMinutes(options.Value.AirportDataTtlMinutes);
 
     public async Task<T?> GetAsync<T>(string cacheKey, CancellationToken cancellationToken)
     {
-        var cachedValue = await _database.StringGetAsync(cacheKey);
+        cancellationToken.ThrowIfCancellationRequested();
+        var cachedValue = await _database.StringGetAsync(cacheKey).WaitAsync(cancellationToken);
         if (cachedValue.IsNullOrEmpty)
         {
             return default;
@@ -31,6 +34,7 @@ public sealed class RedisProviderResponseCache(
         cancellationToken.ThrowIfCancellationRequested();
 
         var payload = JsonSerializer.Serialize(response, SerializerOptions);
-        await _database.StringSetAsync(cacheKey, payload, _ttl);
+        var ttl = response is FlightApiCodeLookupResponse ? _airportTtl : _fareTtl;
+        await _database.StringSetAsync(cacheKey, payload, ttl).WaitAsync(cancellationToken);
     }
 }

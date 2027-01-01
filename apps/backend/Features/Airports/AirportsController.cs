@@ -11,9 +11,10 @@ public class AirportsController(IAirportService airportService) : ControllerBase
     [ProducesResponseType<AirportLookupResponse>(StatusCodes.Status200OK)]
     public async Task<ActionResult<AirportLookupResponse>> Search(
         [FromQuery] string query = "",
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        [FromQuery] bool exact = false)
     {
-        var response = await airportService.SearchAsync(query, cancellationToken);
+        var response = await airportService.SearchAsync(query, cancellationToken, exact);
         return Ok(response);
     }
 }

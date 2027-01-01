@@ -14,19 +14,26 @@ const getStopCount = (result: SearchResult) => result.legs.reduce(
   0,
 )
 
+export const returnDuration = (result: SearchResult) =>
+  result.legs[result.legs.length - 1]?.durationMinutes ?? result.totalDurationMinutes
+
+const knownDurationFirst = (left: SearchResult, right: SearchResult) =>
+  Number(returnDuration(left) === 0) - Number(returnDuration(right) === 0)
+
+const byDuration = (left: SearchResult, right: SearchResult) =>
+  knownDurationFirst(left, right) || returnDuration(left) - returnDuration(right)
+
 const byPriceThenDuration = (left: SearchResult, right: SearchResult) =>
-  getPrice(left) - getPrice(right) || left.totalDurationMinutes - right.totalDurationMinutes
+  getPrice(left) - getPrice(right) || byDuration(left, right)
 
 export const rankReturnOptions = (results: SearchResult[], ranking: ReturnRanking) => {
   const ranked = [...results]
 
   if (ranking === 'cheapest') return ranked.sort(byPriceThenDuration)
   if (ranking === 'fastest') {
-    return ranked.sort((left, right) =>
-      left.totalDurationMinutes - right.totalDurationMinutes || byPriceThenDuration(left, right))
+    return ranked.sort((left, right) => byDuration(left, right) || getPrice(left) - getPrice(right))
   }
 
-  const fastestDuration = Math.min(...ranked.map((result) => result.totalDurationMinutes))
   const lowestPrice = Math.min(...ranked.map(getPrice))
   // Treat an extra hour as meaningful, but scale the penalty to the price range of the trip.
   // This prevents a small saving from promoting a dramatically longer itinerary.
@@ -34,9 +41,14 @@ export const rankReturnOptions = (results: SearchResult[], ranking: ReturnRankin
 
   const score = (result: SearchResult) =>
     getPrice(result) +
-    Math.max(0, result.totalDurationMinutes - fastestDuration) / 60 * timeValuePerHour +
+    returnDuration(result) * timeValuePerHour / 60 +
     getStopCount(result) * timeValuePerHour * 0.75
 
-  return ranked.sort((left, right) =>
-    score(left) - score(right) || byPriceThenDuration(left, right))
+  return ranked.sort((left, right) => {
+    const availability = knownDurationFirst(left, right)
+    if (availability) return availability
+    const difference = score(left) - score(right)
+    // Ignore floating-point noise in ties that are exact in the server's decimal arithmetic.
+    return Math.abs(difference) < 1e-9 ? byPriceThenDuration(left, right) : difference
+  })
 }

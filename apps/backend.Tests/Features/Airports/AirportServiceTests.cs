@@ -46,19 +46,36 @@ public sealed class AirportServiceTests
         Assert.Equal("am", provider.LastQuery);
     }
 
-    [Fact]
-    public async Task SearchAsync_ResolvesFourLetterIcaoCodeToCanonicalIataAirport()
+    [Theory]
+    [InlineData(" eidw ", false)]
+    [InlineData(" dub ", true)]
+    public async Task SearchAsync_ResolvesExactAirportCodesWithoutCallingTheProvider(string query, bool exact)
     {
         var provider = new RecordingAirportLookupProvider();
         var service = new AirportService(provider, new FixtureAirportCatalog(
             Airport("DUB", "EIDW", "Dublin Airport", "Dublin")));
 
-        var response = await service.SearchAsync(" eidw ", CancellationToken.None);
+        var response = await service.SearchAsync(query, CancellationToken.None, exact);
 
         var airport = Assert.Single(response.Airports);
         Assert.Equal("DUB", airport.Code);
         Assert.Equal("Dublin Airport (DUB)", airport.DisplayLabel);
         Assert.Equal(0, provider.CallCount);
+    }
+
+    [Fact]
+    public async Task SearchAsync_KeepsSuggestionsForThreeLetterAutocomplete()
+    {
+        var provider = new RecordingAirportLookupProvider
+        {
+            Response = new() { Data = [new() { Fs = "DXB", Name = "Dubai" }] }
+        };
+        var service = new AirportService(provider, new FixtureAirportCatalog(
+            Airport("DUB", "EIDW", "Dublin Airport", "Dublin")));
+
+        var response = await service.SearchAsync("dub", CancellationToken.None);
+
+        Assert.Equal(["DUB", "DXB"], response.Airports.Select(airport => airport.Code).ToArray());
     }
 
     [Fact]

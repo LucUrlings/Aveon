@@ -33,7 +33,11 @@ public record SearchResultsQuery
 
     public string? OutboundLegId { get; init; }
 
+    public string? OutboundPriceOptionId { get; init; }
+
     public string? ReturnLegId { get; init; }
+
+    public string? Ranking { get; init; }
 
     public int? Page { get; init; }
 
@@ -74,7 +78,7 @@ public record SearchResultsQuery
     private static List<string> ParseStringList(string? value) =>
         (value ?? string.Empty)
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(item => !string.IsNullOrWhiteSpace(item))
+            .Select(item => item.Replace("%2C", ",").Replace("%25", "%"))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 

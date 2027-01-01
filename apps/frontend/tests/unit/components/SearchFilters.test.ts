@@ -25,7 +25,39 @@ const baseProps = {
   returnArrivalTimeRange: [0, 1439] as [number, number],
 }
 
-describe('SearchFilters stop counts', () => {
+describe('SearchFilters', () => {
+  it('keeps the start handle reachable when both handles are at the end of the day', async () => {
+    const wrapper = mount(SearchFilters, { props: { ...baseProps, departureTimeRange: [1439, 1439] } })
+    const start = wrapper.get<HTMLInputElement>('#filter-departure input').element
+    expect(start.style.zIndex).toBe('1')
+
+    await wrapper.setProps({ departureTimeRange: [0, 0] })
+    expect(start.style.zIndex).toBe('')
+  })
+
+  it('keeps touching time sliders in sync when either handle crosses the other', async () => {
+    const wrapper = mount(SearchFilters, { props: { ...baseProps, departureTimeRange: [600, 600] } })
+    const [start, end] = wrapper.findAll<HTMLInputElement>('#filter-departure input')
+
+    await start.setValue('615')
+    await end.setValue('585')
+
+    expect(start.element.value).toBe('600')
+    expect(end.element.value).toBe('600')
+    expect(wrapper.get('#filter-departure strong').text()).toBe('10:00 - 10:00')
+  })
+
+  it('keeps the selected duration valid when the available maximum changes', async () => {
+    const wrapper = mount(SearchFilters, {
+      props: { ...baseProps, availableMaxDurationMinutes: 85, maxDurationMinutes: 84 },
+    })
+    await wrapper.setProps({ availableMaxDurationMinutes: 90 })
+
+    const slider = wrapper.get<HTMLInputElement>('#filter-duration input').element
+    expect(slider.valueAsNumber).toBe(84)
+    expect(slider.validity.stepMismatch).toBe(false)
+  })
+
   it('shows and updates the available count beside every stop option', async () => {
     const wrapper = mount(SearchFilters, { props: baseProps })
 

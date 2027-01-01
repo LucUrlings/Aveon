@@ -265,6 +265,7 @@
 
 .return-ranking-options button {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   min-width: 0;
@@ -311,6 +312,7 @@
 }
 
 .return-ranking-summary {
+  margin-inline-start: auto;
   justify-items: end;
   text-align: right;
 }
@@ -318,10 +320,6 @@
 .return-ranking-summary > strong {
   color: var(--brand-strong);
   font-size: 0.86rem;
-}
-
-.return-ranking-summary.pending > strong {
-  color: var(--muted-soft);
 }
 
 .fare-expand-enter-active,
@@ -344,6 +342,11 @@
   .selected-outbound-heading,
   .compact-other-fares {
     grid-column: 1;
+  }
+
+  .compact-other-fares li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
   }
 
   .selected-outbound-fare,

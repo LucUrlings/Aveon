@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { ReturnRanking } from '../../features/flight-search/returnRanking'
 import type { SearchResponse, SearchResult } from '../../features/flight-search/types'
 import SearchResultCard from './SearchResultCard.vue'
@@ -11,6 +11,9 @@ const props = defineProps<{
   response: SearchResponse
   results: SearchResult[]
   isPolling: boolean
+  isRefreshing?: boolean
+  canRetryPage?: boolean
+  refreshFailed?: boolean
   isLoadingMore: boolean
   selectedOutboundLegId: string | null
   selectedReturnLegId: string | null
@@ -30,24 +33,38 @@ const emit = defineEmits<{
   toggleExpanded: [resultId: string]
   filterLeg: [payload: { legId: string; legIndex: number }]
   loadMore: []
+  retryPage: []
 }>()
 
+const resultsHeader = ref<HTMLElement | null>(null)
 const loadMoreSentinel = ref<HTMLElement | null>(null)
 let loadMoreObserver: IntersectionObserver | null = null
 
 const isExpanded = (resultId: string) => props.expandedResultIds.includes(resultId)
+const waitingForResults = computed(() => props.isRefreshing || props.refreshFailed)
+const canLoadMore = computed(() => props.hasMoreResults && !props.isPolling && !props.isLoadingMore && !waitingForResults.value)
+// Other rankings may be led by a fare outside the current page.
+const rankingResults = computed(() =>
+  !waitingForResults.value && !props.isPolling && props.results.length === props.response.pagination.totalResults
+    ? props.results
+    : [])
+
+const selectLeg = (leg: { legId: string; legIndex: number }) => {
+  emit('filterLeg', leg)
+  if (leg.legIndex === 0) resultsHeader.value?.scrollIntoView?.({ block: 'nearest' })
+}
 
 const setupLoadMoreObserver = () => {
   loadMoreObserver?.disconnect()
   loadMoreObserver = null
 
-  if (!loadMoreSentinel.value || typeof IntersectionObserver === 'undefined') {
+  if (!loadMoreSentinel.value || !canLoadMore.value || typeof IntersectionObserver === 'undefined') {
     return
   }
 
   loadMoreObserver = new IntersectionObserver(
     (entries) => {
-      if (entries.some((entry) => entry.isIntersecting) && props.hasMoreResults && !props.isPolling && !props.isLoadingMore) {
+      if (canLoadMore.value && entries.some((entry) => entry.isIntersecting)) {
         emit('loadMore')
       }
     },
@@ -60,16 +77,7 @@ const setupLoadMoreObserver = () => {
 // Re-arm the observer whenever a condition that may previously have suppressed
 // loading changes. IntersectionObserver does not emit again merely because
 // polling/loading finished while the sentinel remained visible.
-watch(
-  [
-    loadMoreSentinel,
-    () => props.hasMoreResults,
-    () => props.isPolling,
-    () => props.isLoadingMore,
-    () => props.currentPage,
-  ],
-  setupLoadMoreObserver,
-)
+watch([loadMoreSentinel, canLoadMore, () => props.currentPage], setupLoadMoreObserver)
 
 onBeforeUnmount(() => {
   loadMoreObserver?.disconnect()
@@ -78,11 +86,13 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="results-shell" aria-labelledby="search-results-title">
-    <div class="results-header">
+    <div ref="resultsHeader" class="results-header">
       <div>
         <p class="eyebrow">Results</p>
         <h2 id="search-results-title" aria-live="polite" aria-atomic="true">
-          <template v-if="tripType === 'return' && !selectedOutboundLegId">
+          <template v-if="isRefreshing">Updating results…</template>
+          <template v-else-if="refreshFailed">Could not update results</template>
+          <template v-else-if="tripType === 'return' && !selectedOutboundLegId">
             {{ response.pagination.totalResults }} outbound flights to choose from
           </template>
           <template v-else-if="tripType === 'return'">
@@ -92,15 +102,16 @@ onBeforeUnmount(() => {
         </h2>
         <div v-if="selectedOutboundLegId || selectedReturnLegId" class="results-active-filters">
           <span class="active-filter-chip">
-            {{ selectedOutboundLegId ? 'Outbound selected' : 'Return selected' }}
+            {{ selectedReturnLegId ? 'Return selected' : 'Outbound selected' }}
           </span>
-          <button class="clear-active-filter" type="button" @click="emit('clearLegFilters')">Clear</button>
+          <button v-if="selectedReturnLegId" class="clear-active-filter" type="button" @click="emit('filterLeg', { legId: selectedReturnLegId, legIndex: 1 })">Clear</button>
+          <button v-else class="clear-active-filter" type="button" @click="emit('clearLegFilters')">Clear</button>
         </div>
         <p v-if="tripType === 'return' && !selectedOutboundLegId" class="outbound-price-notice">
-          Prices shown are for the outbound flight only. Choose an outbound to see return options and the total trip price.
+          Choose an outbound to see return options and the total trip price. Prices cover the outbound flight only unless marked as a round-trip fare.
         </p>
       </div>
-      <div class="results-stats">
+      <div v-if="!waitingForResults" class="results-stats">
         <span v-if="selectedOutboundLegId">Sorted: {{ rankingLabel }}</span>
         <span :title="`Loaded flights: ${results.length}\nDirect: ${loadedStopCounts.direct}\n1 stop: ${loadedStopCounts.oneStop}\n2+ stops: ${loadedStopCounts.twoPlusStop}`">
           {{ results.length }} loaded flights
@@ -119,12 +130,12 @@ onBeforeUnmount(() => {
 
     <ReturnRankingSelector
       v-if="selectedOutboundLegId"
-      :results="results"
+      :results="rankingResults"
       :selected-ranking="selectedRanking"
       @select="emit('selectRanking', $event)"
     />
 
-    <TransitionGroup name="result-list" tag="div" class="results-list">
+    <TransitionGroup v-if="!waitingForResults" name="result-list" tag="div" class="results-list">
       <SearchResultCard
         v-for="result in results"
         :key="result.id"
@@ -135,30 +146,34 @@ onBeforeUnmount(() => {
         :allow-outbound-selection="tripType === 'return'"
         :compact-return="Boolean(selectedOutboundLegId)"
         @toggle-expanded="emit('toggleExpanded', $event)"
-        @filter-leg="emit('filterLeg', $event)"
+        @filter-leg="selectLeg"
       />
     </TransitionGroup>
 
-    <div v-if="selectedOutboundLegId && results.length === 0" class="return-options-status" role="status" aria-live="polite">
+    <div v-if="!waitingForResults && selectedOutboundLegId && results.length === 0" class="return-options-status" role="status" aria-live="polite">
       <strong>{{ isPolling ? 'Finding return options…' : 'No compatible return options found' }}</strong>
       <span v-if="isPolling">Recommendations will appear here as providers respond.</span>
       <span v-else>Try another outbound flight or broaden the search filters.</span>
     </div>
 
-    <div v-if="response.pagination.totalPages > 1" class="pagination-bar">
+    <div v-if="!waitingForResults && response.pagination.totalPages > 1" class="pagination-bar">
       <span class="pagination-summary">{{ paginationSummary }}</span>
       <span class="pagination-page">Page {{ currentPage }} of {{ response.pagination.totalPages }}</span>
     </div>
 
     <div
-      v-if="response.pagination.totalPages > 1 && hasMoreResults"
+      v-if="response.pagination.totalPages > 1 && canLoadMore"
       ref="loadMoreSentinel"
       class="load-more-sentinel"
       aria-hidden="true"
     />
     <div v-if="isLoadingMore" class="load-more-status" role="status">Loading more fares…</div>
+    <div v-else-if="canRetryPage" class="load-more-status" role="alert">
+      Could not load the next page.
+      <button class="load-more-button" type="button" @click="emit('retryPage')">Retry loading more flights</button>
+    </div>
     <button
-      v-else-if="hasMoreResults"
+      v-else-if="canLoadMore"
       class="load-more-button"
       type="button"
       @click="emit('loadMore')"
@@ -170,7 +185,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .results-shell { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-md); backdrop-filter: blur(20px); padding: 20px; }
-.results-header { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin-bottom: 18px; }
+.results-header { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin-bottom: 18px; scroll-margin-top: calc(var(--header-height) + 12px); }
 .results-header > div, .results-stats, .results-stats span { min-width: 0; }
 .eyebrow { margin: 0 0 8px; font-size: 0.7rem; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; color: var(--brand); }
 h2 { margin: 0; color: var(--ink-strong); }

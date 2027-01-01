@@ -1,4 +1,5 @@
 import type { components } from '../../api/generated'
+import { serializeStringListParam } from './searchRoute'
 import type {
   AirportOption,
   SearchFilterOptionCount,
@@ -22,59 +23,14 @@ type ApiSearchResponse = components['schemas']['SearchResponse']
 type ApiSearchMetadata = components['schemas']['SearchMetadata']
 type ApiSearchResult = components['schemas']['SearchResult']
 type ApiSearchResultLeg = components['schemas']['SearchResultLeg']
-type ApiSearchResultLegWithId = ApiSearchResultLeg & {
-  id?: string | null
-}
+type ApiSearchResultPrice = components['schemas']['SearchResultPrice']
 type ApiSearchResultPriceOption = components['schemas']['SearchResultPriceOption']
-type ApiSearchResultBookingLink = {
-  label?: string | null
-  url?: string | null
-  price?: {
-    amount?: number | null
-    currency?: string | null
-  } | null
-}
-type ApiSearchResultPriceOptionWithLinks = ApiSearchResultPriceOption & {
-  bookingLinks?: ApiSearchResultBookingLink[] | null
-}
 type ApiSearchResultSegment = components['schemas']['SearchResultSegment']
 type ApiSearchSessionResponse = components['schemas']['SearchSessionResponse']
-type ApiSearchFilterOptionCount = {
-  value?: string | null
-  count?: number | null
-}
-type ApiSearchRangeMetadata = {
-  min?: number | null
-  max?: number | null
-}
-type ApiSearchStopFilterMetadata = {
-  direct?: number | null
-  oneStop?: number | null
-  twoPlusStop?: number | null
-  minimumAvailableStops?: number | null
-}
-type ApiSearchFiltersMetadata = {
-  providers?: ApiSearchFilterOptionCount[] | null
-  airlines?: ApiSearchFilterOptionCount[] | null
-  departureAirports?: ApiSearchFilterOptionCount[] | null
-  arrivalAirports?: ApiSearchFilterOptionCount[] | null
-  durationMinutes?: ApiSearchRangeMetadata | null
-  departureTimeMinutes?: ApiSearchRangeMetadata | null
-  arrivalTimeMinutes?: ApiSearchRangeMetadata | null
-  returnDepartureTimeMinutes?: ApiSearchRangeMetadata | null
-  returnArrivalTimeMinutes?: ApiSearchRangeMetadata | null
-  stops?: ApiSearchStopFilterMetadata | null
-}
-type ApiSearchPagination = {
-  page?: number | null
-  pageSize?: number | null
-  totalResults?: number | null
-  totalPages?: number | null
-}
-type ApiSearchResponseWithFilters = Omit<ApiSearchResponse, 'filters' | 'pagination'> & {
-  filters?: ApiSearchFiltersMetadata | null
-  pagination?: ApiSearchPagination | null
-}
+type ApiSearchFilterOptionCount = components['schemas']['SearchFilterOptionCount']
+type ApiSearchRangeMetadata = components['schemas']['SearchRangeMetadata']
+type ApiSearchFiltersMetadata = components['schemas']['SearchFiltersMetadata']
+type ApiSearchPagination = components['schemas']['SearchPagination']
 
 const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
 const apiBaseUrl = configuredApiBaseUrl ? configuredApiBaseUrl.replace(/\/$/, '') : ''
@@ -96,7 +52,7 @@ const normalizeSegment = (segment: ApiSearchResultSegment): SearchResultSegment 
   durationMinutes: segment.durationMinutes ?? 0,
 })
 
-const normalizeLeg = (leg: ApiSearchResultLegWithId): SearchResultLeg => ({
+const normalizeLeg = (leg: ApiSearchResultLeg): SearchResultLeg => ({
   id: leg.id ?? '',
   originAirport: leg.originAirport ?? '',
   destinationAirport: leg.destinationAirport ?? '',
@@ -152,50 +108,41 @@ export const normalizeBookingLink = (rawUrl: string) => {
   }
 }
 
-const normalizePriceOption = (option: ApiSearchResultPriceOptionWithLinks): SearchResultPriceOption | null => {
-  const amount = option.totalPrice?.amount
-  const currency = option.totalPrice?.currency?.trim()
-  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0 || !currency) {
-    return null
-  }
+const normalizePrice = (price: ApiSearchResultPrice | null | undefined) => {
+  const amount = price?.amount
+  const currency = price?.currency?.trim()
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0 || !currency) return null
+  return { amount, currency }
+}
+
+const normalizePriceOption = (option: ApiSearchResultPriceOption): SearchResultPriceOption | null => {
+  const totalPrice = normalizePrice(option.totalPrice)
+  if (!totalPrice) return null
 
   return {
     id: option.id ?? '',
     provider: option.provider ?? '',
-    totalPrice: { amount, currency },
-    bookingLinks: (() => {
-    const explicitLinks = ((option.bookingLinks as ApiSearchResultBookingLink[] | null | undefined) ?? [])
+    totalPrice,
+    bookingLinks: (option.bookingLinks ?? [])
       .map((link) => ({
         label: link.label ?? '',
         url: normalizeBookingLink(link.url ?? ''),
-        price: typeof link.price?.amount === 'number' && Number.isFinite(link.price.amount) && link.price.amount >= 0 && link.price.currency?.trim()
-          ? { amount: link.price.amount, currency: link.price.currency.trim() }
-          : null,
+        price: normalizePrice(link.price),
       }))
-      .filter((link) => link.url)
-
-    if (explicitLinks.length > 0) {
-      return explicitLinks
-    }
-
-    return []
-    })(),
+      .filter((link) => link.url),
   }
 }
 
-const normalizeResult = (result: ApiSearchResult): SearchResult | null => {
+const normalizeResult = (result: ApiSearchResult): SearchResult => {
   const priceOptions = (result.priceOptions ?? [])
     .map(normalizePriceOption)
     .filter((option): option is SearchResultPriceOption => option !== null)
 
-  if (priceOptions.length === 0) {
-    return null
-  }
-
   return {
     id: result.id ?? '',
     isRoundTrip: result.isRoundTrip ?? false,
-    legs: ((result.legs as ApiSearchResultLegWithId[] | null | undefined) ?? []).map(normalizeLeg),
+    isBundleOnly: result.isBundleOnly ?? false,
+    legs: (result.legs ?? []).map(normalizeLeg),
     totalDurationMinutes: result.totalDurationMinutes ?? 0,
     priceOptions,
   }
@@ -245,10 +192,10 @@ const normalizePagination = (pagination: ApiSearchPagination | null | undefined,
   totalPages: pagination?.totalPages ?? (resultCount > 0 ? 1 : 0),
 })
 
-const normalizeSearchResponse = (response: ApiSearchResponseWithFilters): SearchResponse => {
+const normalizeSearchResponse = (response: ApiSearchResponse): SearchResponse => {
   const results = (response.results ?? [])
     .map(normalizeResult)
-    .filter((result): result is SearchResult => result !== null)
+    .filter(result => result.priceOptions.length > 0)
 
   return {
     results,
@@ -265,6 +212,11 @@ const normalizeSearchSessionResponse = (session: ApiSearchSessionResponse): Sear
     totalCombinations: session.totalCombinations ?? 0,
     completedCombinations: session.completedCombinations ?? 0,
     failedCombinations: session.failedCombinations ?? 0,
+    failedOutboundCombinations: session.failedOutboundCombinations ?? 0,
+    failedReturnCombinations: session.failedReturnCombinations ?? 0,
+    failedRoundTripCombinations: session.failedRoundTripCombinations ?? 0,
+    isTruncated: session.isTruncated ?? false,
+    selectedOutbound: session.selectedOutbound ? normalizeResult(session.selectedOutbound) : null,
     response: normalizeSearchResponse(session.response ?? {}),
     errorMessage: session.errorMessage ?? null,
   }
@@ -288,12 +240,14 @@ const readErrorMessage = async (response: Response) => {
     return validationMessage || problem?.detail || problem?.title || fallback
   }
 
-  const message = await response.text()
+  const message = await response.text().catch(() => null)
   return message || fallback
 }
 
-export const fetchAirportSuggestions = async (query: string, signal?: AbortSignal) => {
-  const res = await fetch(`${apiBaseUrl}/api/v1/airports?query=${encodeURIComponent(query)}`, { signal })
+export const fetchAirportSuggestions = async (query: string, signal?: AbortSignal, exact = false) => {
+  const params = new URLSearchParams({ query })
+  if (exact) params.set('exact', 'true')
+  const res = await fetch(`${apiBaseUrl}/api/v1/airports?${params}`, { signal })
   if (!res.ok) {
     throw new Error(`Airport lookup failed with HTTP ${res.status}`)
   }
@@ -344,7 +298,7 @@ const buildResultsQueryParams = (query: SearchResultsQuery) => {
       return
     }
 
-    params.set(key, values.join(','))
+    params.set(key, serializeStringListParam(values))
   }
 
   setListParam('providers', query.providers)
@@ -376,6 +330,14 @@ const buildResultsQueryParams = (query: SearchResultsQuery) => {
     params.set('outboundLegId', query.outboundLegId)
   }
 
+  if (query.outboundPriceOptionId) {
+    params.set('outboundPriceOptionId', query.outboundPriceOptionId)
+  }
+
+  if (query.ranking) {
+    params.set('ranking', query.ranking)
+  }
+
   if (query.returnLegId) {
     params.set('returnLegId', query.returnLegId)
   }
@@ -403,7 +365,14 @@ export const getSearchSession = async (searchId: string, query: SearchResultsQue
   })
 
   if (!res.ok) {
-    throw new Error(await readErrorMessage(res))
+    const retryAfter = res.headers.get('retry-after')
+    const retryAfterMs = retryAfter && !/^\d+$/.test(retryAfter)
+      ? Date.parse(retryAfter) - Date.now()
+      : Number(retryAfter) * 1000
+    throw Object.assign(new Error(await readErrorMessage(res)), {
+      status: res.status,
+      retryAfterMs: Number.isFinite(retryAfterMs) ? Math.max(0, retryAfterMs) : 0,
+    })
   }
 
   return normalizeSearchSessionResponse((await res.json()) as ApiSearchSessionResponse)

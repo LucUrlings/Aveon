@@ -21,7 +21,7 @@ public sealed class AirportsControllerTests
 
     private sealed class StubAirportService(AirportLookupResponse response) : IAirportService
     {
-        public Task<AirportLookupResponse> SearchAsync(string query, CancellationToken cancellationToken) =>
+        public Task<AirportLookupResponse> SearchAsync(string query, CancellationToken cancellationToken, bool exact = false) =>
             Task.FromResult(response);
     }
 }

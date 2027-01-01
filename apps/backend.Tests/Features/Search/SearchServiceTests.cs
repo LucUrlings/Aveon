@@ -26,9 +26,9 @@ public sealed class SearchServiceTests
     }
 
     [Fact]
-    public async Task StartSearchAsync_Completes_WhenIntermediateSessionPersistenceFails()
+    public async Task StartSearchAsync_RetriesTerminalWriteAfterTwoFailures()
     {
-        var store = new FlakySearchSessionStore(failingCalls: [2]);
+        var store = new FlakySearchSessionStore(failingCalls: [2, 3]);
         var service = CreateSearchService(store, new SuccessfulFlightSearchProvider());
 
         var initialSession = await service.StartSearchAsync(CreateRequest(), new SearchLimit(100, null), CancellationToken.None);
@@ -55,6 +55,79 @@ public sealed class SearchServiceTests
         Assert.Equal(1, finalSession.CompletedCombinations);
         Assert.Equal(1, finalSession.FailedCombinations);
         Assert.Equal("No results could be retrieved from the flight provider.", finalSession.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task GetSearchAsync_FailsAnAbandonedSearchAndKeepsItsPartialResults()
+    {
+        var store = new FlakySearchSessionStore([]);
+        var stale = CreateStoredSession() with
+        {
+            Status = "running",
+            StartedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-11),
+            TotalCombinations = 4,
+            CompletedCombinations = 2,
+            FailedCombinations = 1
+        };
+        await store.SetAsync(stale, CancellationToken.None);
+        var service = CreateSearchService(store, new SuccessfulFlightSearchProvider());
+
+        var session = await service.GetSearchAsync(stale.SearchId, new(), CancellationToken.None);
+
+        Assert.NotNull(session);
+        Assert.Equal("failed", session.Status);
+        Assert.Equal(3, session.FailedCombinations);
+        Assert.NotEmpty(session.Response.Results);
+        Assert.Contains("stopped", session.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task StartSearchAsync_CoalescesFastLookupsAndNeverPublishesRunningAtFullProgress()
+    {
+        var store = new FlakySearchSessionStore([]);
+        var service = CreateSearchService(store, new SuccessfulFlightSearchProvider());
+        var request = CreateRequest() with
+        {
+            DestinationAirports = ["AMS", "CDG", "LHR", "EDI", "BRU"],
+            DepartureDates = [new(2027, 5, 1), new(2027, 5, 2), new(2027, 5, 3)],
+            ReturnDates = [new(2027, 5, 4), new(2027, 5, 5), new(2027, 5, 6)]
+        };
+        var initial = await service.StartSearchAsync(request, new SearchLimit(75, null), CancellationToken.None);
+        var final = await store.WaitForTerminalSessionAsync(initial.SearchId);
+
+        Assert.Equal(75, final.CompletedCombinations);
+        Assert.InRange(store.Writes.Count, 2, 5);
+        Assert.DoesNotContain(store.Writes, s => s.Status == "running" && s.CompletedCombinations == 75);
+        Assert.Equal("completed", store.Writes[^1].Status);
+    }
+
+    [Fact]
+    public async Task StartSearchAsync_BoundsOutstandingWorkAndContinuesAfterALostProgressUpdate()
+    {
+        var store = new FlakySearchSessionStore([2]);
+        var provider = new GatedFlightSearchProvider();
+        var service = CreateSearchService(store, provider);
+        var request = CreateRequest() with
+        {
+            DestinationAirports = ["AMS", "CDG", "LHR", "EDI", "BRU", "ATH", "FCO", "CPH", "OSL"]
+        };
+
+        var initial = await service.StartSearchAsync(request, new SearchLimit(75, null), CancellationToken.None);
+        try
+        {
+            await provider.FirstWave.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await store.ProgressAttempted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(5, provider.Waiting);
+        }
+        finally
+        {
+            provider.Release.TrySetResult();
+        }
+        var final = await store.WaitForTerminalSessionAsync(initial.SearchId);
+        Assert.Equal("completed", final.Status);
+        Assert.Equal(9, final.CompletedCombinations);
+        Assert.Equal(1, final.FailedCombinations);
+        Assert.Equal(1, final.FailedOutboundCombinations);
     }
 
     [Fact]
@@ -644,6 +717,41 @@ public sealed class SearchServiceTests
         Assert.Equal(1, response.Response.Filters.Stops.OneStop);
         Assert.Equal(0, response.Response.Filters.Stops.TwoPlusStop);
         Assert.Equal(1, response.Response.Filters.Stops.MinimumAvailableStops);
+    }
+
+    [Fact]
+    public async Task GetSearchAsync_AutomaticStopChangeKeepsLongerFlightsWithinSliderRange()
+    {
+        var stored = CreateStoredSession();
+        stored.Response.Results.RemoveAll(result => result.Legs[0].Segments.Count == 1);
+        stored.Response.Results.Add(CreateResultWithStopCount("two-stops", 2));
+        var store = new FlakySearchSessionStore(failingCalls: []);
+        await store.SetAsync(stored, CancellationToken.None);
+        var service = CreateSearchService(store, new SuccessfulFlightSearchProvider());
+
+        var limited = await service.GetSearchAsync(stored.SearchId, new() { OneStop = true, MaxDuration = 210 }, CancellationToken.None);
+        Assert.Equal(2, limited!.Response.Filters.Stops.MinimumAvailableStops);
+
+        var fallback = await service.GetSearchAsync(stored.SearchId, new() { ExactStops = 2, MaxDuration = 210 }, CancellationToken.None);
+        Assert.Equal("two-stops", Assert.Single(fallback!.Response.Results).Id);
+        Assert.Equal(240, fallback.Response.Filters.DurationMinutes.Max);
+    }
+
+    [Fact]
+    public async Task GetSearchAsync_KeepsDurationAdjustableWhenTheOnlyMatchingAirlineNeedsAStop()
+    {
+        var store = new FlakySearchSessionStore(failingCalls: []);
+        await store.SetAsync(CreateStoredSession(), CancellationToken.None);
+        var service = CreateSearchService(store, new SuccessfulFlightSearchProvider());
+        var query = new SearchResultsQuery { Direct = true, Airlines = "Air France", MaxDuration = 90 };
+
+        var filtered = (await service.GetSearchAsync("search-1", query, CancellationToken.None))!.Response;
+        Assert.Empty(filtered.Results);
+        Assert.Null(filtered.Filters.Stops.MinimumAvailableStops);
+        Assert.Equal(240, filtered.Filters.DurationMinutes.Max);
+
+        var cleared = await service.GetSearchAsync("search-1", query with { MaxDuration = null }, CancellationToken.None);
+        Assert.Equal(1, cleared!.Response.Filters.Stops.MinimumAvailableStops);
     }
 
     [Fact]
@@ -1852,12 +1960,34 @@ public sealed class SearchServiceTests
             List<FlightApiSegment> Segments);
     }
 
+    private sealed class GatedFlightSearchProvider : IFlightSearchProvider
+    {
+        public readonly TaskCompletionSource FirstWave = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _waiting;
+        public int Waiting => Volatile.Read(ref _waiting);
+
+        public async Task<FlightApiOneWayResponse> SearchOneWayAsync(ProviderSearchRequest request, CancellationToken cancellationToken)
+        {
+            if (request.DestinationAirport == "AMS") throw new HttpRequestException();
+            if (Interlocked.Increment(ref _waiting) == 5) FirstWave.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            Interlocked.Decrement(ref _waiting);
+            return new();
+        }
+
+        public Task<FlightApiOneWayResponse> SearchRoundTripAsync(ProviderRoundTripSearchRequest request, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+    }
+
     private sealed class FlakySearchSessionStore(IEnumerable<int> failingCalls) : ISearchSessionStore
     {
         private readonly HashSet<int> _failingCalls = [.. failingCalls];
         private readonly Lock _lock = new();
         private readonly Dictionary<string, SearchSessionResponse> _sessions = [];
         private int _setCallCount;
+        public List<SearchSessionResponse> Writes { get; } = [];
+        public TaskCompletionSource ProgressAttempted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<SearchSessionResponse?> GetAsync(string searchId, CancellationToken cancellationToken)
         {
@@ -1877,11 +2007,13 @@ public sealed class SearchServiceTests
             lock (_lock)
             {
                 _setCallCount += 1;
+                if (session.Status == "running" && session.CompletedCombinations > 0) ProgressAttempted.TrySetResult();
                 if (_failingCalls.Contains(_setCallCount))
                 {
                     throw new InvalidOperationException($"Injected persistence failure on call {_setCallCount}.");
                 }
 
+                Writes.Add(session);
                 _sessions[session.SearchId] = session;
             }
 
@@ -1915,8 +2047,7 @@ public sealed class SearchServiceTests
 
         public IServiceScope CreateScope()
         {
-            _callCount += 1;
-            if (_callCount == 2)
+            if (Interlocked.Increment(ref _callCount) == 2)
             {
                 throw new InvalidOperationException("Injected scope creation failure.");
             }
